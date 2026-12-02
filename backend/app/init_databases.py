@@ -82,7 +82,8 @@ def _ensure_server_databases() -> None:
         return
     from sqlalchemy import create_engine
 
-    server_url = str(make_url(str(url)).set(database="postgres"))
+    # Pass the URL object itself: str(URL) masks the password as '***'.
+    server_url = url.set(database="postgres")
     # CREATE DATABASE cannot run inside a transaction block, so this
     # connection is autocommit: each statement commits on its own.
     server_engine = create_engine(server_url, isolation_level="AUTOCOMMIT")
