@@ -7,7 +7,6 @@ back through the ACP ``session/load`` replay.
 """
 
 import base64
-import binascii
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
@@ -16,14 +15,12 @@ from sqlalchemy.orm import Session
 from uuid import UUID
 
 from app.config import get_settings
+from app.files import InvalidImageError, validate_image
 from app.db import get_db
 from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
 from app.models import AgentSession
 
 router = APIRouter(prefix="/chat", tags=["chat"])
-
-_IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
-
 
 class SessionCreate(BaseModel):
     source: str = Field(default="web", pattern="^(web|telegram)$")
@@ -116,15 +113,22 @@ async def send_message(
     content_blocks = None
     prompt_text = payload.content
     if payload.image is not None:
-        if payload.image.mime_type.lower() not in _IMAGE_MIME_TYPES:
-            raise HTTPException(status_code=422, detail="Unsupported image type")
-        try:
-            raw_size = base64.b64decode(payload.image.data, validate=True)
-        except (binascii.Error, ValueError) as exc:
-            raise HTTPException(status_code=422, detail="Image data is not valid base64") from exc
-        if len(raw_size) > get_settings().max_image_size_bytes:
+        max_size = get_settings().max_image_size_bytes
+        if len(payload.image.data) > ((max_size + 2) // 3) * 4:
             raise HTTPException(status_code=413, detail="Image is too large")
-        content_blocks = {"data": payload.image.data, "mime_type": payload.image.mime_type}
+        try:
+            raw_image = base64.b64decode(payload.image.data, validate=True)
+        except (ValueError, base64.binascii.Error) as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="Не удалось прочитать изображение. Проверьте файл и попробуйте снова.",
+            ) from exc
+        try:
+            detected_mime = validate_image(raw_image, payload.image.mime_type, max_size)
+        except InvalidImageError as exc:
+            status_code = 413 if str(exc) == "Image is too large" else 422
+            raise HTTPException(status_code=status_code, detail=exc.user_message) from exc
+        content_blocks = {"data": payload.image.data, "mime_type": detected_mime}
         prompt_text = with_image_instruction(payload.content)
 
     try:

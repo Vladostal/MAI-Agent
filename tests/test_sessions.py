@@ -3,8 +3,11 @@
 The Hermes ACP layer (``hermes_manager``) is mocked; the database is real.
 """
 import base64
+from io import BytesIO
 from types import SimpleNamespace
 from uuid import UUID
+
+from PIL import Image
 
 import pytest
 from app import hermes_client
@@ -13,12 +16,13 @@ from app.hermes_client import hermes_manager, with_image_instruction
 
 def _mock_hermes(monkeypatch, hermes_session_id="hermes-abc-123"):
     """Install a scripted hermes_manager: start_session / prompt / history."""
-    state = {"hermes_session_id": hermes_session_id, "closed": []}
+    state = {"hermes_session_id": hermes_session_id, "closed": [], "prompts": []}
 
     async def fake_start(session_id):
         return state["hermes_session_id"]
 
     async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None):
+        state["prompts"].append(content_blocks)
         if content_blocks is not None:
             return f"answered-image:{content_blocks['mime_type']}", state["hermes_session_id"]
         return f"answered:{text}", state["hermes_session_id"]
@@ -81,7 +85,9 @@ def test_send_message_replies_and_history_is_served(client, monkeypatch):
 def test_send_message_with_image_passes_content_blocks(client, monkeypatch):
     _mock_hermes(monkeypatch)
     session_id = client.post("/chat/sessions", json={}).json()["id"]
-    png_1x1 = base64.b64encode(b"\x89PNG fake image bytes").decode()
+    image_buffer = BytesIO()
+    Image.new("RGB", (1, 1), "red").save(image_buffer, format="PNG")
+    png_1x1 = base64.b64encode(image_buffer.getvalue()).decode()
     response = client.post(
         f"/chat/sessions/{session_id}/messages",
         json={"content": "что это?", "image": {"data": png_1x1, "mime_type": "image/png"}},
@@ -101,6 +107,43 @@ def test_send_message_rejects_bad_image(client, monkeypatch):
         f"/chat/sessions/{session_id}/messages",
         json={"content": "x", "image": {"data": "!!!not-base64!!!", "mime_type": "image/png"}},
     ).status_code == 422
+    assert client.post(
+        f"/chat/sessions/{session_id}/messages",
+        json={"content": "x", "image": {
+            "data": base64.b64encode(b"\x89PNG fake bytes").decode(),
+            "mime_type": "image/png",
+        }},
+    ).status_code == 422
+
+
+def test_web_rejects_gif_over_frame_limit_before_calling_hermes(client, monkeypatch):
+    state = _mock_hermes(monkeypatch)
+    session_id = client.post("/chat/sessions", json={}).json()["id"]
+    frames = [Image.new("RGB", (2, 2), (index, 0, 0)) for index in range(11)]
+    image_buffer = BytesIO()
+    frames[0].save(
+        image_buffer,
+        format="GIF",
+        save_all=True,
+        append_images=frames[1:],
+        duration=100,
+        loop=0,
+    )
+
+    response = client.post(
+        f"/chat/sessions/{session_id}/messages",
+        json={
+            "content": "опиши gif",
+            "image": {
+                "data": base64.b64encode(image_buffer.getvalue()).decode(),
+                "mime_type": "image/gif",
+            },
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "В GIF или WebP слишком много кадров. Допускается не больше 10."
+    assert state["prompts"] == []
 
 
 def test_delete_session(client, monkeypatch):

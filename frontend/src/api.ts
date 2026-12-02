@@ -24,10 +24,29 @@ const apiFetch = async (path: string, init?: RequestInit): Promise<Response> => 
     throw new ApiError("Backend недоступен. Попробуйте позже.", 0);
   }
   if (!response.ok) {
+    // Nginx may reject a large chat request before the backend can return JSON.
+    // Keep the user-facing cause clear for both proxy and backend 413 responses.
+    if (response.status === 413) {
+      throw new ApiError("Изображение слишком большое. Выберите файл меньшего размера.", 413);
+    }
     const body = await response.json().catch(() => ({}));
     const detail: unknown = body.detail;
-    if (typeof detail === "string") throw new ApiError(detail, response.status);
+    if (typeof detail === "string") {
+      throw new ApiError(localizeImageError(detail), response.status);
+    }
     if (Array.isArray(detail)) {
+      const imageFieldError = detail.find((item) =>
+        item && Array.isArray(item.loc) && item.loc.includes("image")
+      );
+      if (imageFieldError && typeof imageFieldError.msg === "string") {
+        const message = imageFieldError.msg;
+        const localized = /at most|greater than|max_length/i.test(message)
+          ? "Изображение слишком большое. Выберите файл меньшего размера."
+          : /at least|too_short|min_length/i.test(message)
+            ? "Файл изображения пустой. Выберите изображение и попробуйте снова."
+            : "Не удалось прочитать данные изображения. Выберите файл ещё раз.";
+        throw new ApiError(localized, response.status);
+      }
       const errors = detail.flatMap((item) => {
         if (!item || typeof item.msg !== "string") return [];
         const field = Array.isArray(item.loc) ? item.loc.slice(1).join(".") : "";
@@ -38,6 +57,19 @@ const apiFetch = async (path: string, init?: RequestInit): Promise<Response> => 
     throw new ApiError(`Ошибка запроса (HTTP ${response.status})`, response.status);
   }
   return response;
+};
+
+const localizeImageError = (message: string): string => {
+  const translations: Record<string, string> = {
+    "Image is too large": "Изображение слишком большое. Выберите файл меньшего размера.",
+    "Image data is not valid base64": "Не удалось прочитать изображение. Проверьте файл и попробуйте снова.",
+    "Unsupported or mismatched image format": "Формат изображения не поддерживается или не совпадает с содержимым файла.",
+    "Image dimensions exceed the limit": "Изображение превышает ограничение в 25 мегапикселей.",
+    "Image has too many frames": "В GIF или WebP слишком много кадров. Допускается не больше 10.",
+    "Image data is invalid": "Не удалось прочитать изображение: файл повреждён или имеет неверный формат.",
+    "Unsupported image type": "Этот формат изображения не поддерживается.",
+  };
+  return translations[message] ?? message;
 };
 
 const apiRequest = async <T>(path: string, init?: RequestInit): Promise<T> =>

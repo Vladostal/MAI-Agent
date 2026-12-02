@@ -4,7 +4,10 @@ Mocked: the Telegram Bot API network and the Hermes ACP layer
 (``hermes_manager``). The DB is the real test database.
 """
 import base64
+from io import BytesIO
 from types import SimpleNamespace
+
+from PIL import Image
 
 import pytest
 from app.hermes_client import hermes_manager, IMAGE_INLINE_INSTRUCTION
@@ -141,7 +144,10 @@ def test_text_message_auto_creates_session_and_replies(client, monkeypatch):
 
 def test_photo_goes_to_hermes_with_image_blocks(client, monkeypatch):
     state = _mock_hermes(monkeypatch)
-    fake = FakeBotAPI(file_content=b"\x89PNG\r\n\x1a\nfake-png")
+    image_buffer = BytesIO()
+    Image.new("RGB", (1, 1), "red").save(image_buffer, format="PNG")
+    png_bytes = image_buffer.getvalue()
+    fake = FakeBotAPI(file_content=png_bytes)
     _install_fake_bot(monkeypatch, fake)
     import asyncio
 
@@ -157,7 +163,19 @@ def test_photo_goes_to_hermes_with_image_blocks(client, monkeypatch):
     assert text.startswith(IMAGE_INLINE_INSTRUCTION)
     assert content_blocks is not None
     assert content_blocks["mime_type"] == "image/png"
-    assert base64.b64decode(content_blocks["data"]) == b"\x89PNG\r\n\x1a\nfake-png"
+    assert base64.b64decode(content_blocks["data"]) == png_bytes
+
+
+def test_photo_with_mismatched_extension_uses_detected_format(client, monkeypatch):
+    state = _mock_hermes(monkeypatch)
+    image_buffer = BytesIO()
+    Image.new("RGB", (1, 1), "blue").save(image_buffer, format="PNG")
+    fake = FakeBotAPI(file_content=image_buffer.getvalue(), file_path="photos/misleading.jpg")
+    _install_fake_bot(monkeypatch, fake)
+    import asyncio
+
+    asyncio.run(tg_module.telegram_service._handle_update("token", _update(1, 42, None, photos=True)))
+    assert state["prompts"][0][3]["mime_type"] == "image/png"
 
 
 def test_two_chats_get_separate_sessions(client, monkeypatch):

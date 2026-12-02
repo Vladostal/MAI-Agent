@@ -11,7 +11,6 @@ import logging
 import base64
 import ssl
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -21,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import SessionLocal
+from app.files import InvalidImageError, validate_image
 from app.hermes_client import (
     HermesUnavailableError,
     hermes_manager,
@@ -30,15 +30,6 @@ from app.models import AgentSession
 from app.telegram_checkpoint import read_checkpoint, save_checkpoint
 
 logger = logging.getLogger(__name__)
-
-IMAGE_MIME_BY_SUFFIX = {
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".png": "image/png",
-    ".webp": "image/webp",
-    ".gif": "image/gif",
-}
-
 
 def _telegram_ssl_context() -> ssl.SSLContext:
     return ssl.create_default_context()
@@ -309,11 +300,11 @@ class TelegramService:
         if downloaded is None:
             await self._send(token, chat_id, "Не удалось получить изображение.")
             return
-        file_path, content = downloaded
-        filename = Path(file_path).name[:255]
-        mime = IMAGE_MIME_BY_SUFFIX.get(Path(filename).suffix.lower(), "image/jpeg")
-        if mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
-            await self._send(token, chat_id, "Не поддерживаемый тип изображения.")
+        _, content = downloaded
+        try:
+            mime = validate_image(content, None, get_settings().max_image_size_bytes)
+        except InvalidImageError as exc:
+            await self._send(token, chat_id, exc.user_message)
             return
         content_blocks = {
             "data": base64.b64encode(content).decode("ascii"),
