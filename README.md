@@ -77,7 +77,8 @@ docker compose up --build -d
 ```
 
 При старте Backend автоматически применяет миграции Alembic. Веб-интерфейс —
-**http://localhost:5173**, backend — `http://localhost:8000`
+**http://localhost:5173**; backend is available only inside the Docker network
+and its readiness endpoint is proxied at `http://localhost:5173/ready`.
 (`GET /ready` — проверка готовности и текущей ревизии схемы).
 
 Telegram стартует при заданном `TELEGRAM_BOT_TOKEN`; команды бота:

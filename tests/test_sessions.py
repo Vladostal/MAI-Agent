@@ -13,9 +13,10 @@ from app.hermes_client import hermes_manager, with_image_instruction
 
 def _mock_hermes(monkeypatch, hermes_session_id="hermes-abc-123"):
     """Install a scripted hermes_manager: start_session / prompt / history."""
-    state = {"hermes_session_id": hermes_session_id, "closed": []}
+    state = {"hermes_session_id": hermes_session_id, "closed": [], "starts": 0}
 
     async def fake_start(session_id):
+        state["starts"] += 1
         return state["hermes_session_id"]
 
     async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None):
@@ -41,14 +42,15 @@ def _mock_hermes(monkeypatch, hermes_session_id="hermes-abc-123"):
     return state
 
 
-def test_create_session_returns_uuid_and_hermes_id(client, monkeypatch):
-    _mock_hermes(monkeypatch)
+def test_create_session_is_lazy_and_returns_uuid(client, monkeypatch):
+    state = _mock_hermes(monkeypatch)
     response = client.post("/chat/sessions", json={})
     assert response.status_code == 201
     body = response.json()
     UUID(body["id"])  # raises if not a UUID
     assert body["source"] == "web"
-    assert body["hermes_session_id"] == "hermes-abc-123"
+    assert body["hermes_session_id"] is None
+    assert state["starts"] == 0
 
 
 def test_get_session_and_404(client, monkeypatch):

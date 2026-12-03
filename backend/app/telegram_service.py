@@ -22,11 +22,13 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import SessionLocal
 from app.hermes_client import (
+    HermesBusyError,
     HermesUnavailableError,
     hermes_manager,
     with_image_instruction,
 )
 from app.models import AgentSession
+from app.rate_limit import rate_limiter
 from app.telegram_checkpoint import read_checkpoint, save_checkpoint
 
 logger = logging.getLogger(__name__)
@@ -176,15 +178,6 @@ class TelegramService:
                 db.add(session)
                 db.commit()
                 db.refresh(session)
-            if not session.hermes_session_id:
-                try:
-                    session.hermes_session_id = await hermes_manager.start_session(str(session.id))
-                except HermesUnavailableError as exc:
-                    db.delete(session)
-                    db.commit()
-                    logger.warning("Telegram: unable to start Hermes session for chat %s: %s", chat_id, exc)
-                    return None
-                db.commit()
             return str(session.id), session.hermes_session_id
         finally:
             db.close()
@@ -276,7 +269,8 @@ class TelegramService:
                 # reset_session opens a FRESH Hermes session and terminates
                 # the previous live process; start_session would keep the
                 # running process (and its context) when one already exists.
-                session.hermes_session_id = await hermes_manager.reset_session(str(session.id))
+                await hermes_manager.close_session(str(session.id), reject_if_busy=True)
+                session.hermes_session_id = None
             except HermesUnavailableError as exc:
                 db.commit()
                 await self._send(token, chat_id, f"Агент временно недоступен: {exc}")
@@ -331,6 +325,9 @@ class TelegramService:
         text: str,
         content_blocks: dict[str, str] | None = None,
     ) -> None:
+        if not rate_limiter.allow("telegram-chat", chat_id, 10):
+            await self._send(token, chat_id, "Слишком много сообщений. Попробуйте через минуту.")
+            return
         t0 = datetime.now(UTC)
         logger.info(
             "Telegram answer start: chat=%s with_image=%s text=%r",
@@ -351,6 +348,9 @@ class TelegramService:
                 prompt_text,
                 content_blocks=content_blocks,
             )
+        except HermesBusyError as exc:
+            await self._send(token, chat_id, f"Другой запрос уже выполняется. Попробуйте позже: {exc}")
+            return
         except HermesUnavailableError as exc:
             logger.warning(
                 "Telegram hermes prompt failed after %s: %s",

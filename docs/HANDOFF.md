@@ -39,7 +39,7 @@ docker compose up -d --build
 docker compose exec backend alembic upgrade head
 
 # Проверка:
-curl http://localhost:8000/health          # -> 200 OK
+curl http://localhost:5173/health          # -> 200 OK
 # Веб-интерфейс: http://localhost:5173
 ```
 

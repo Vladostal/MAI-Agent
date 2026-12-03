@@ -7,7 +7,7 @@
 | Сервис | Образ | Порт на хосте | Назначение |
 |---|---|---|---|
 | `postgres` | `pgvector/pgvector:pg16` | 5432 | бизнес-данные + pgvector |
-| `backend` | собирается из `backend/` | 8000 | FastAPI: минимальный транспортный мост Web/Telegram ↔ Hermes (ACP), встроенный MCP-сервер (источники данных для агента), Telegram polling. Собственной предметной бизнес-логики нет — решения и действия выполняет Hermes |
+| `backend` | собирается из `backend/` | — (только Docker network) | FastAPI: минимальный транспортный мост Web/Telegram ↔ Hermes (ACP), встроенный MCP-сервер (источники данных для агента), Telegram polling. Собственной предметной бизнес-логики нет — решения и действия выполняет Hermes |
 | `frontend` | собирается из `frontend/` | 5173 | nginx + React: чат с агентом |
 
 В образе `backend` уже установлены Hermes Agent 0.19 (включая `hermes-acp`) и ACP SDK 0.9 — отдельная установка Hermes на хосте **не нужна**: Backend запускает `hermes-acp` в stdio-режиме внутри собственного контейнера. Профиль Hermes без секретов копируется в образ из `backend/hermes-profile/`, API-ключ приходит только переменной окружения.
@@ -19,7 +19,7 @@
 - Docker Desktop (Windows/macOS) или Docker Engine + Compose plugin (Linux), версия Compose v2.
 - Доступ в интернет (сборка образов, вызовы LLM API `api-ai.mai.ru`).
 - ~10–15 ГБ свободного места, 4+ ГБ RAM для комфортной сборки.
-- Свободные порты: 5432, 8000, 5173.
+- Свободные порты: 5432, 5173. Порт 8000 доступен только внутри Docker-сети.
 - Опционально для тестов: Python 3.12+ (unit-тесты и E2E-скрипт).
 
 ## Шаг 1. Клонирование репозитория
@@ -90,9 +90,9 @@ docker compose up --build -d
 
 ```powershell
 # HTTP 200 = PostgreSQL отвечает и схема на текущей ревизии
-curl http://localhost:8000/ready
+curl http://localhost:5173/ready
 # {"status":"ready"}
-curl http://localhost:8000/health
+curl http://localhost:5173/health
 ```
 
 Состояние контейнеров:
@@ -200,7 +200,7 @@ python scripts/e2e_minimal_agent.py
 ## Чек-лист готовности нового ПК
 
 - [ ] `docker compose ps` показывает запущенный frontend и статус healthy у backend и PostgreSQL.
-- [ ] `curl http://localhost:8000/ready` — 200.
+- [ ] `curl http://localhost:5173/ready` — 200.
 - [ ] http://localhost:5173 — открывается чат с агентом (без регистрации).
 - [ ] Чат отвечает (задан `LLM_API_KEY`): Web и Telegram.
 - [ ] Telegram-бот: `/new` начинает новый диалог.

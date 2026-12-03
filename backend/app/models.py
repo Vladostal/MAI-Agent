@@ -46,6 +46,7 @@ class AgentSession(Base):
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     source: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_by_ip: Mapped[str | None] = mapped_column(String(45), nullable=True, index=True)
     external_id: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
     hermes_session_id: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
