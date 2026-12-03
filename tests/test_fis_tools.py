@@ -4,6 +4,7 @@ The registry lives in the ФИС database (FisSessionLocal); in the unit-test
 layout (single SQLite file) all engines share the same file.
 """
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -33,7 +34,7 @@ def _seed_registry() -> None:
 
 def test_list_returns_all_candidates_in_id_order():
     _seed_registry()
-    page = list_synthetic_ege_candidates.fn()
+    page = asyncio.run(list_synthetic_ege_candidates.fn())
     assert page["total"] == 10
     assert [c["candidate_id"] for c in page["candidates"]] == [f"SYN-{1000 + i}" for i in range(1, 11)]
     assert page["candidates"][0]["full_name"] == "Алексей Иванович Иванов"
@@ -42,23 +43,23 @@ def test_list_returns_all_candidates_in_id_order():
 
 def test_list_pagination():
     _seed_registry()
-    first_page = list_synthetic_ege_candidates.fn(limit=3, offset=0)
+    first_page = asyncio.run(list_synthetic_ege_candidates.fn(limit=3, offset=0))
     assert first_page["total"] == 10
     assert [c["candidate_id"] for c in first_page["candidates"]] == ["SYN-1001", "SYN-1002", "SYN-1003"]
-    second_page = list_synthetic_ege_candidates.fn(limit=3, offset=3)
+    second_page = asyncio.run(list_synthetic_ege_candidates.fn(limit=3, offset=3))
     assert [c["candidate_id"] for c in second_page["candidates"]] == [
         "SYN-1004",
         "SYN-1005",
         "SYN-1006",
     ]
-    empty_tail = list_synthetic_ege_candidates.fn(limit=100, offset=50)
+    empty_tail = asyncio.run(list_synthetic_ege_candidates.fn(limit=100, offset=50))
     assert empty_tail["candidates"] == []
     assert empty_tail["total"] == 10
 
 
 def test_get_results_by_candidate_id():
     _seed_registry()
-    result = get_synthetic_ege_results.fn("SYN-1001")
+    result = asyncio.run(get_synthetic_ege_results.fn("SYN-1001"))
     assert result["candidate_id"] == "SYN-1001"
     assert result["full_name"] == "Алексей Иванович Иванов"
     assert len(result["results"]) == 3
@@ -70,7 +71,7 @@ def test_get_results_by_candidate_id():
 def test_get_unknown_candidate_raises():
     _seed_registry()
     with pytest.raises(ValueError, match="not found"):
-        get_synthetic_ege_results.fn("SYN-9999")
+        asyncio.run(get_synthetic_ege_results.fn("SYN-9999"))
 
 
 def test_search_tool_reads_from_fis_database():
@@ -78,7 +79,7 @@ def test_search_tool_reads_from_fis_database():
     from app.mcp_tools import search_synthetic_ege_results
 
     _seed_registry()
-    result = search_synthetic_ege_results.fn("Иванов Алексей Иванович", "2008-03-14")
+    result = asyncio.run(search_synthetic_ege_results.fn("Иванов Алексей Иванович", "2008-03-14"))
     assert result["match_count"] == 1
     assert result["matches"][0]["candidate_id"] == "SYN-1001"
     assert len(result["matches"][0]["results"]) == 3

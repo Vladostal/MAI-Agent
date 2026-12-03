@@ -1,3 +1,8 @@
+x-database-environment: &database-environment
+  DATABASE_URL: postgresql+psycopg://mai_backend_runtime:${BACKEND_DB_PASSWORD:-backend_dev}@postgres:5432/${POSTGRES_DB:-mai_backend}
+  OWN_DATABASE_URL: postgresql+psycopg://mai_agent_runtime:${OWN_DB_PASSWORD:-agent_dev}@postgres:5432/mai_agent
+  FIS_DATABASE_URL: postgresql+psycopg://mai_fis_reader:${FIS_DB_PASSWORD:-fis_dev}@postgres:5432/mai_fis_gia
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -18,20 +23,36 @@ services:
       timeout: 5s
       retries: 10
 
+  database-init:
+    build:
+      context: ./backend
+    image: mai-agent-backend
+    environment:
+      <<: *database-environment
+      DATABASE_ADMIN_URL: postgresql+psycopg://${POSTGRES_USER:-mai_agent}:${POSTGRES_PASSWORD:-change_me}@postgres:5432/postgres
+    command: ["python", "-m", "app.init_databases"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   backend:
     build:
       context: ./backend
+    image: mai-agent-backend
     environment:
+      <<: *database-environment
       APP_ENV: ${APP_ENV:-development}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mai_agent}:${POSTGRES_PASSWORD:-change_me}@postgres:5432/${POSTGRES_DB:-mai_backend}
       ACP_TRANSPORT: ${ACP_TRANSPORT:-stdio}
       HERMES_COMMAND: ${HERMES_COMMAND:-hermes-acp}
-      HERMES_CWD: ${HERMES_CWD:-/app}
+      HERMES_CWD: ${HERMES_CWD:-/home/hermes}
+      HERMES_USER: hermes
+      HERMES_HOME: /home/hermes
       ACP_STARTUP_TIMEOUT_SECONDS: ${ACP_STARTUP_TIMEOUT_SECONDS:-180}
       ACP_PROMPT_TIMEOUT_SECONDS: ${ACP_PROMPT_TIMEOUT_SECONDS:-600}
       HERMES_MAX_PROCESSES: ${HERMES_MAX_PROCESSES:-8}
       HERMES_IDLE_TIMEOUT_SECONDS: ${HERMES_IDLE_TIMEOUT_SECONDS:-900}
       MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://backend:8000/mcp}
+      MCP_API_KEY: ${MCP_API_KEY:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-${QWEN_BASE_URL:-https://api-ai.mai.ru/v1}}
       LLM_API_KEY: ${LLM_API_KEY:-${QWEN_API_KEY:-}}
       OPENAI_API_KEY: ${LLM_API_KEY:-${QWEN_API_KEY:-}}
@@ -46,7 +67,7 @@ services:
       # first use; the container has no unrestricted egress and the download
       # hangs the agent turn. Disable it (inherited by hermes-acp via env).
       TIRITH_ENABLED: "false"
-    command: ["sh", "-c", "python -m app.init_databases && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    command: ["sh", "-c", "chown -R hermes:hermes /home/hermes/.hermes && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --loop asyncio"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=3).close()"]
       interval: 5s
@@ -58,10 +79,10 @@ services:
       - ./certs:/app/certs:ro
       # Hermes session store (state.db) + MEMORY.md: must survive container
       # recreation so agent sessions and long-term memory persist.
-      - hermes_home:/root/.hermes
+      - hermes_home:/home/hermes/.hermes
     depends_on:
-      postgres:
-        condition: service_healthy
+      database-init:
+        condition: service_completed_successfully
 
   frontend:
     build:

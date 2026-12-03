@@ -1,6 +1,7 @@
 from functools import lru_cache
+from secrets import token_urlsafe
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,14 +11,20 @@ class Settings(BaseSettings):
     database_url: str = Field(
         default="postgresql+psycopg://mai_agent:***@localhost:5432/mai_backend"
     )
+    database_admin_url: str | None = None
+    own_database_url: str | None = None
+    fis_database_url: str | None = None
     acp_transport: str = "stdio"
     hermes_command: str = "hermes-acp"
     hermes_cwd: str = "."
+    hermes_user: str | None = None
+    hermes_home: str | None = None
     acp_startup_timeout_seconds: int = 60
     acp_prompt_timeout_seconds: int = 600
     hermes_max_processes: int = Field(default=8, ge=1)
     hermes_idle_timeout_seconds: int = Field(default=900, ge=1)
     mcp_public_url: str = "http://localhost:8000/mcp"
+    mcp_api_key: SecretStr = Field(default_factory=lambda: SecretStr(token_urlsafe(32)))
     llm_base_url: str | None = Field(
         default=None, validation_alias=AliasChoices("LLM_BASE_URL", "QWEN_BASE_URL")
     )
@@ -38,17 +45,12 @@ class Settings(BaseSettings):
     official_source_root_urls: str = "https://mai.ru,https://priem.mai.ru"
     telegram_bot_token: str | None = None
     telegram_polling_timeout_seconds: int = 10
-    # Data architecture: three independent databases on the same Postgres
-    # server. The Backend service DB (database_url above) stores only
-    # operational data (agent_sessions, telegram_checkpoints). The agent's
-    # own database (applicants, applications, ege_scores, ratings,
-    # knowledge_*) is reachable through the sql_query MCP tool, and the
-    # synthetic ФИС ГИА database (EGE results source) through the ФИС MCP
-    # tools. The names below are swapped into the database_url path.
-    own_db_name: str = "mai_agent"
-    fis_db_name: str = "mai_fis_gia"
-
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    @field_validator("mcp_api_key", mode="before")
+    @classmethod
+    def generate_mcp_key_if_empty(cls, value):
+        return value or token_urlsafe(32)
 
 
 @lru_cache

@@ -22,9 +22,12 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
-from app.db import FisSessionLocal
+from app.config import get_settings
+from app.db import fis_engine
 from app.models import SyntheticEgeCandidate, SyntheticEgeResult
 
 SyntheticCandidateId = Annotated[str, Field(pattern=r"^SYN-[A-Za-z0-9-]{1,40}$")]
@@ -154,12 +157,20 @@ def main() -> None:
     args = parser.parse_args()
     try:
         candidates, results = _parse(args.fixture.read_bytes())
-        # The registry lives in the synthetic ФИС ГИА database, not in the
-        # Backend service database.
-        with FisSessionLocal() as db:
-            (added_people, updated_people), (added_scores, updated_scores) = load_fixture(
-                db, candidates, results, replace_conflicts=args.replace_conflicts,
-            )
+        writer_engine = fis_engine
+        if fis_engine.dialect.name == "postgresql":
+            admin_url = get_settings().database_admin_url
+            if not admin_url:
+                raise ValueError("DATABASE_ADMIN_URL is required to update the synthetic registry")
+            writer_engine = create_engine(make_url(admin_url).set(database=fis_engine.url.database))
+        try:
+            with Session(writer_engine) as db:
+                (added_people, updated_people), (added_scores, updated_scores) = load_fixture(
+                    db, candidates, results, replace_conflicts=args.replace_conflicts,
+                )
+        finally:
+            if writer_engine is not fis_engine:
+                writer_engine.dispose()
     except (OSError, ValidationError, ValueError) as exc:
         parser.exit(2, f"Unable to load synthetic registry: {exc}\n")
     print(f"Added {added_people} candidate(s) and {added_scores} synthetic result(s).")

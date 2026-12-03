@@ -5,9 +5,18 @@ The demo-version policy is OPEN SQL access: any single statement
 display limit for SELECT results only, never an execution restriction.
 """
 
-import pytest
-from sqlalchemy import text
+import asyncio
+from threading import get_ident
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
+import pytest
+from fastmcp.exceptions import ToolError
+from psycopg.errors import QueryCanceled
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+
+from app import mcp_tools
 from app.db import SessionLocal
 from app.mcp_tools import _validate_sql, run_sql, sql_query
 
@@ -100,7 +109,9 @@ def test_run_sql_ddl_create_and_drop():
 def test_sql_query_public_tool_executes_writes():
     # Public MCP entry point: full read/write cycle through one function.
     # (@mcp.tool wraps the function into FunctionTool — call its .fn)
-    sql = sql_query.fn
+    def sql(statement):
+        return asyncio.run(sql_query.fn(statement))
+
     assert sql("DROP TABLE IF EXISTS sql_public_probe")["executed"] is True
     assert sql("CREATE TABLE sql_public_probe (id INTEGER PRIMARY KEY, note TEXT)")["executed"] is True
     assert sql("INSERT INTO sql_public_probe (note) VALUES ('p1'), ('p2')") == {"executed": True, "affected_rows": 2}
@@ -114,3 +125,25 @@ def test_sql_query_public_tool_executes_writes():
         assert (
             db.execute(text("SELECT count(*) FROM sqlite_master WHERE name = 'sql_public_probe'")).scalar() == 0
         )
+
+
+def test_sql_query_timeout_runs_off_event_loop(monkeypatch, caplog):
+    loop_thread = get_ident()
+    session = MagicMock()
+    session.__enter__.return_value = session
+    session.get_bind.return_value = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    statements = []
+
+    def execute(statement):
+        assert get_ident() != loop_thread
+        statements.append(str(statement))
+        if len(statements) == 2:
+            raise OperationalError(None, None, QueryCanceled("statement timeout"))
+
+    session.execute.side_effect = execute
+    monkeypatch.setattr(mcp_tools, "OwnSessionLocal", lambda: session)
+    with pytest.raises(ToolError, match="5-second time limit"):
+        asyncio.run(sql_query.fn("SELECT pg_sleep(10)"))
+    assert statements == ["SET LOCAL statement_timeout = '5s'", "SELECT pg_sleep(10)"]
+    session.__exit__.assert_called_once()
+    assert "event=mcp_sql_timeout" in caplog.text

@@ -69,6 +69,9 @@ def test_missing_stored_session_reopens(monkeypatch, load_response):
     processes, connections = [], []
 
     async def spawn(*args, **kwargs):
+        assert kwargs["env"]["OPENAI_API_KEY"] == "test-model-key"
+        assert "TELEGRAM_BOT_TOKEN" not in kwargs["env"]
+        assert "DATABASE_URL" not in kwargs["env"]
         process = Process()
         processes.append(process)
         return process
@@ -79,6 +82,8 @@ def test_missing_stored_session_reopens(monkeypatch, load_response):
         connections.append(connection)
         return connection
 
+    monkeypatch.setenv("OPENAI_API_KEY", "test-model-key")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-bot-token")
     monkeypatch.setattr(hermes_client.asyncio, "create_subprocess_exec", spawn)
     monkeypatch.setattr(hermes_client, "connect_to_agent", connect)
     manager = hermes_client.HermesClientManager()

@@ -36,6 +36,13 @@ from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
+_HERMES_ENVIRONMENT = (
+    "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "TEMP", "TMP",
+    "LANG", "LC_ALL", "OPENAI_API_KEY", "HERMES_MODEL", "HERMES_BASE_URL",
+    "HERMES_REASONING_EFFORT", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE",
+    "TIRITH_ENABLED",
+)
+
 
 class HermesUnavailableError(RuntimeError):
     """Raised when the configured Hermes ACP process cannot be used."""
@@ -165,6 +172,17 @@ class HermesClientManager:
         if not cwd.is_dir():
             raise HermesUnavailableError(f"Hermes working directory does not exist: {cwd}")
 
+        environment = {key: os.environ[key] for key in _HERMES_ENVIRONMENT if key in os.environ}
+        if settings.llm_api_key:
+            environment.setdefault("OPENAI_API_KEY", settings.llm_api_key)
+        if settings.hermes_home:
+            environment["HOME"] = settings.hermes_home
+        identity = {}
+        if settings.hermes_user:
+            identity = {
+                "user": settings.hermes_user, "group": settings.hermes_user,
+                "extra_groups": (), "umask": 0o077,
+            }
         try:
             process = await asyncio.create_subprocess_exec(
                 *command,
@@ -174,7 +192,8 @@ class HermesClientManager:
                 stderr=asyncio.subprocess.DEVNULL,
                 # ACP JSON lines can include long tool results and image data.
                 limit=50 * 1024 * 1024,
-                env=os.environ.copy(),
+                env=environment,
+                **identity,
             )
         except OSError as exc:
             raise HermesUnavailableError("Unable to start Hermes ACP") from exc
@@ -196,12 +215,13 @@ class HermesClientManager:
                 ),
                 timeout=timeout,
             )
-            # The MCP server is exposed without any user context header:
-            # MCP/SQL data sources are not bound to profiles.
             mcp_server = HttpMcpServer(
                 name="mai-agent",
                 url=settings.mcp_public_url,
-                headers=[],
+                headers=[{
+                    "name": "Authorization",
+                    "value": f"Bearer {settings.mcp_api_key.get_secret_value()}",
+                }],
                 type="http",
             )
             if hermes_session_id is None:

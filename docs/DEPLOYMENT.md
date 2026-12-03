@@ -7,6 +7,7 @@
 | Сервис | Образ | Порт на хосте | Назначение |
 |---|---|---|---|
 | `postgres` | `pgvector/pgvector:pg16` | 5432 | бизнес-данные + pgvector |
+| `database-init` | образ backend | — | одноразовая подготовка ролей, баз и синтетической ФИС ГИА |
 | `backend` | собирается из `backend/` | 8000 | FastAPI: минимальный транспортный мост Web/Telegram ↔ Hermes (ACP), встроенный MCP-сервер (источники данных для агента), Telegram polling. Собственной предметной бизнес-логики нет — решения и действия выполняет Hermes |
 | `frontend` | собирается из `frontend/` | 5173 | nginx + React: чат с агентом |
 
@@ -54,6 +55,7 @@ cp .env.example .env
 |---|---|---|
 | `LLM_API_KEY` | вставить ключ MAI API (`api-ai.mai.ru`) | чат с ассистентом и анализ документов; без него приложение поднимется, но ИИ-функции не будут работать |
 | `POSTGRES_PASSWORD` | задать своё случайное URL-безопасное значение | пароль БД подставляется в строку подключения (по умолчанию `change_me`) |
+| `BACKEND_DB_PASSWORD`, `OWN_DB_PASSWORD`, `FIS_DB_PASSWORD` | задать три разных случайных URL-безопасных значения | пароли рабочих ролей служебной БД, БД агента и ФИС ГИА |
 
 Авторизации нет (sessionless-архитектура): `JWT_SECRET_KEY` больше не требуется.
 
@@ -62,6 +64,8 @@ cp .env.example .env
 - `TELEGRAM_BOT_TOKEN` — токен бота; polling выполняется **только** Backend (в Hermes Telegram-канал отключён). Пустое значение — Telegram просто не стартует.
 - `AI_API_CA_BUNDLE` — путь к CA-цепочке внутри контейнера, если `api-ai.mai.ru` использует внутренний сертификат: `AI_API_CA_BUNDLE=/app/certs/mai-api-ca-chain.pem`. В каталоге `certs/` (монтируется в `/app/certs`) уже лежит готовая цепочка; в публичных сетях обычно достаточно оставить пустым.
 - `HERMES_MODEL` — по умолчанию `deepseek-v4.1-flash`; `HERMES_REASONING_EFFORT=low`.
+- `HERMES_CWD` — рабочий каталог Hermes. По умолчанию используется `/home/hermes`. Для записи файлов по относительным путям выбранный каталог должен быть доступен на запись пользователю `hermes`.
+- `MCP_API_KEY` — ключ Bearer для HTTP MCP. Если переменная отсутствует, backend генерирует ключ при запуске и передаёт его Hermes через ACP. Оставьте переменную незаданной для одного процесса backend или задайте общий ключ для нескольких процессов.
 
 Пример минимального `.env`:
 
@@ -70,6 +74,9 @@ APP_ENV=development
 POSTGRES_DB=mai_backend
 POSTGRES_USER=mai_agent
 POSTGRES_PASSWORD=<свой-пароль>
+BACKEND_DB_PASSWORD=<пароль-служебной-базы>
+OWN_DB_PASSWORD=<пароль-базы-агента>
+FIS_DB_PASSWORD=<пароль-чтения-ФИС>
 LLM_BASE_URL=https://api-ai.mai.ru/v1
 LLM_API_KEY=<ключ MAI API>
 HERMES_MODEL=deepseek-v4.1-flash
@@ -84,7 +91,7 @@ TELEGRAM_BOT_TOKEN=
 docker compose up --build -d
 ```
 
-Первая сборка занимает несколько минут (устанавливаются зависимости Python и сборка React). При старте Backend автоматически применяет миграции Alembic (`alembic upgrade head` в команде контейнера) — вручную миграции запускать не нужно.
+Первая сборка занимает несколько минут. После проверки PostgreSQL одноразовый `database-init` создаёт роли и подготавливает базы. Затем backend применяет миграции Alembic под ролью служебной БД. При обновлении существующего тома сохраните текущие `POSTGRES_USER` и `POSTGRES_PASSWORD`. Инициализация передаёт рабочим ролям владение таблицами в `public` служебной БД и БД агента. Том `hermes_home` сохраняется, а backend меняет владельца его файлов перед запуском Hermes под пользователем `hermes`.
 
 Проверка готовности:
 
@@ -101,23 +108,23 @@ curl http://localhost:8000/health
 docker compose ps
 ```
 
-Все три сервиса должны быть `healthy`/`running`. Веб-интерфейс: **http://localhost:5173**.
+Три постоянных сервиса должны быть `healthy` или `running`. Одноразовый `database-init` виден с `docker compose ps -a` и должен завершиться с кодом 0. Веб-интерфейс доступен по адресу **http://localhost:5173**.
+
+Backend принимает MCP-запросы с `Authorization: Bearer <ключ>`. Через nginx путь `/mcp` возвращает 404. Вызовы инструментов БД выполняются в рабочем потоке с тайм-аутом PostgreSQL в пять секунд на команду. Для проверки на стенде сравните `SELECT 1` и `SELECT pg_sleep(10)` через `sql_query`. Первый запрос должен вернуть строку, второй завершиться ошибкой инструмента, а `/health` должен отвечать во время запроса.
 
 ## Шаг 4. Синтетический реестр ЕГЭ (ФИС ГИА)
 
 Синтетическая ФИС ГИА — отдельная БД `mai_fis_gia` на том же PostgreSQL.
 Базовая фикстура (участники `SYN-*` с баллами) создаётся **автоматически
-при старте backend** (`python -m app.init_databases`, вызывается в
-entrypoint до миграций): если реестр пуст — загружается `fixtures/synthetic_ege_registry.json`.
+в сервисе `database-init`**. Если реестр пуст, сервис загружает `fixtures/synthetic_ege_registry.json`.
 
 Для обновления или собственного файла:
 
 ```bash
-docker compose exec backend python -m app.synthetic_ege_registry /app/fixtures/synthetic_ege_registry.json
+docker compose run --rm database-init python -m app.synthetic_ege_registry /app/fixtures/synthetic_ege_registry.json
 ```
 
-Команда пишет именно в БД `mai_fis_gia` (не в служебную). В локальной
-разработке — из каталога `backend` с настроенным `DATABASE_URL`:
+Команда пишет в БД `mai_fis_gia` через административное подключение. Для запуска из каталога `backend` задайте `DATABASE_URL`, `OWN_DATABASE_URL`, `FIS_DATABASE_URL` и `DATABASE_ADMIN_URL`.
 
 ```bash
 cd backend
