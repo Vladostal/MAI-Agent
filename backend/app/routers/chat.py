@@ -10,17 +10,19 @@ import base64
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from uuid import UUID
 
 from app.config import get_settings
-from app.files import InvalidImageError, validate_image
 from app.db import get_db
+from app.file_upload_limits import FileUploadLimitExceeded, record_web_image_upload
+from app.files import InvalidImageError, validate_image
 from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
-from app.models import AgentSession
+from app.models import AgentSession, FileUploadEvent
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+
 
 class SessionCreate(BaseModel):
     source: str = Field(default="web", pattern="^(web|telegram)$")
@@ -113,6 +115,15 @@ async def send_message(
     content_blocks = None
     prompt_text = payload.content
     if payload.image is not None:
+        if session.source == "web":
+            try:
+                record_web_image_upload(db, session.id)
+            except FileUploadLimitExceeded as exc:
+                raise HTTPException(
+                    status_code=429,
+                    detail=str(exc),
+                    headers={"Retry-After": str(exc.retry_after_seconds)},
+                ) from exc
         max_size = get_settings().max_image_size_bytes
         if len(payload.image.data) > ((max_size + 2) // 3) * 4:
             raise HTTPException(status_code=413, detail="Image is too large")
@@ -153,6 +164,7 @@ async def send_message(
 @router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_session(session_id: UUID, db: Session = Depends(get_db)) -> None:
     session = _session_or_404(db, session_id)
+    db.execute(delete(FileUploadEvent).where(FileUploadEvent.session_id == session.id))
     db.delete(session)
     db.commit()
     await hermes_manager.close_session(str(session_id))

@@ -146,6 +146,30 @@ def test_web_rejects_gif_over_frame_limit_before_calling_hermes(client, monkeypa
     assert state["prompts"] == []
 
 
+def test_web_image_limit_rejects_sixth_upload_for_session(client, monkeypatch):
+    state = _mock_hermes(monkeypatch)
+    session_id = client.post("/chat/sessions", json={}).json()["id"]
+    image_buffer = BytesIO()
+    Image.new("RGB", (1, 1), "red").save(image_buffer, format="PNG")
+    image_data = base64.b64encode(image_buffer.getvalue()).decode()
+    payload = {
+        "content": "Что на изображении?",
+        "image": {"data": image_data, "mime_type": "image/png"},
+    }
+
+    responses = [
+        client.post(f"/chat/sessions/{session_id}/messages", json=payload)
+        for _ in range(6)
+    ]
+
+    assert [response.status_code for response in responses] == [200] * 5 + [429]
+    assert responses[-1].json()["detail"].startswith(
+        "Достигнут лимит отправки изображений"
+    )
+    assert int(responses[-1].headers["Retry-After"]) > 0
+    assert len(state["prompts"]) == 5
+
+
 def test_delete_session(client, monkeypatch):
     state = _mock_hermes(monkeypatch)
     session_id = client.post("/chat/sessions", json={}).json()["id"]

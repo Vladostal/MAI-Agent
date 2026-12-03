@@ -9,6 +9,8 @@ export class ApiError extends Error {
   }
 }
 
+export const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024;
+
 const apiFetch = async (path: string, init?: RequestInit): Promise<Response> => {
   const headers = new Headers(init?.headers);
   if (!(init?.body instanceof FormData)) {

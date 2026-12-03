@@ -56,6 +56,23 @@ class AgentSession(Base):
     )
 
 
+class FileUploadEvent(Base):
+    """An image upload attempt made in a Web chat session."""
+
+    __tablename__ = "file_upload_events"
+    __table_args__ = (
+        Index("ix_file_upload_events_session_uploaded_at", "session_id", "uploaded_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[UUID] = mapped_column(
+        Uuid, ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+
 class KnowledgeSource(Base):
     __tablename__ = "knowledge_sources"
 
