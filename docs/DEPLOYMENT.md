@@ -66,6 +66,14 @@ cp .env.example .env
 - `HERMES_MODEL` — по умолчанию `deepseek-v4.1-flash`; `HERMES_REASONING_EFFORT=low`.
 - `HERMES_CWD` — рабочий каталог Hermes. По умолчанию используется `/home/hermes`. Для записи файлов по относительным путям выбранный каталог должен быть доступен на запись пользователю `hermes`.
 - `MCP_API_KEY` — ключ Bearer для HTTP MCP. Если переменная отсутствует, backend генерирует ключ при запуске и передаёт его Hermes через ACP. Оставьте переменную незаданной для одного процесса backend или задайте общий ключ для нескольких процессов.
+- `FIS_CALLS_PER_MINUTE`, `OWN_DB_CALLS_PER_MINUTE`, `TELEGRAM_CALLS_PER_MINUTE`, `EMBEDDINGS_CALLS_PER_MINUTE`, `EPGU_CALLS_PER_MINUTE`, `CRM_CALLS_PER_MINUTE` — минутные лимиты исходящих вызовов. Формат событий, параметры защиты и инструкции для стенда описаны в [TEAM07_INTEGRATIONS.md](TEAM07_INTEGRATIONS.md).
+
+Для локального PostgreSQL без Docker задайте в окружении `DATABASE_ADMIN_URL`
+для одноразовой команды `python -m app.init_databases`, а также `DATABASE_URL`
+для отдельной служебной роли. При отсутствии `OWN_DATABASE_URL` и
+`FIS_DATABASE_URL` backend использует адрес сервера из `DATABASE_URL`, отдельные
+роли `mai_agent_runtime` и `mai_fis_reader` и пароли `OWN_DB_PASSWORD`,
+`FIS_DB_PASSWORD`. Полный пример локальных строк подключения есть в `.env.example`.
 
 Пример минимального `.env`:
 

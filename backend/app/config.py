@@ -9,11 +9,13 @@ class Settings(BaseSettings):
     app_name: str = "MAI-Agent Backend"
     app_env: str = "development"
     database_url: str = Field(
-        default="postgresql+psycopg://mai_agent:***@localhost:5432/mai_backend"
+        default="postgresql+psycopg://mai_backend_runtime:backend_dev@localhost:5432/mai_backend"
     )
     database_admin_url: str | None = None
     own_database_url: str | None = None
     fis_database_url: str | None = None
+    own_db_password: SecretStr = SecretStr("agent_dev")
+    fis_db_password: SecretStr = SecretStr("fis_dev")
     acp_transport: str = "stdio"
     hermes_command: str = "hermes-acp"
     hermes_cwd: str = "."
@@ -41,6 +43,12 @@ class Settings(BaseSettings):
     max_upload_size_bytes: int = 10 * 1024 * 1024
     max_image_size_bytes: int = 10 * 1024 * 1024
     embedding_dimensions: int = 1024
+    fis_calls_per_minute: int = Field(default=120, ge=1)
+    own_db_calls_per_minute: int = Field(default=240, ge=1)
+    telegram_calls_per_minute: int = Field(default=120, ge=1)
+    embeddings_calls_per_minute: int = Field(default=120, ge=1)
+    epgu_calls_per_minute: int = Field(default=60, ge=1)
+    crm_calls_per_minute: int = Field(default=60, ge=1)
     official_source_domains: str = "mai.ru,priem.mai.ru"
     official_source_root_urls: str = "https://mai.ru,https://priem.mai.ru"
     telegram_bot_token: str | None = None

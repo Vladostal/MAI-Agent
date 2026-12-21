@@ -25,4 +25,5 @@ COPY alembic.ini .
 
 EXPOSE 8000
 
+# asyncio supports the subprocess user/group parameters used by Hermes.
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--loop", "asyncio"]

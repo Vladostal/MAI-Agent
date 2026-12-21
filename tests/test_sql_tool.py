@@ -146,4 +146,4 @@ def test_sql_query_timeout_runs_off_event_loop(monkeypatch, caplog):
         asyncio.run(sql_query.fn("SELECT pg_sleep(10)"))
     assert statements == ["SET LOCAL statement_timeout = '5s'", "SELECT pg_sleep(10)"]
     session.__exit__.assert_called_once()
-    assert "event=mcp_sql_timeout" in caplog.text
+    assert '"reason": "mcp_sql_timeout"' in caplog.text

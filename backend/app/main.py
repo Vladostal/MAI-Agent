@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import get_settings
 from app.db import engine
+from app.events import Event, Reason, emit_event
 from app.hermes_client import hermes_manager
 from app.mcp_tools import mcp
 from app.routers import chat
@@ -24,6 +25,8 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
+# Telegram's Bot API embeds the token in the URL, which HTTPX logs at INFO.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 settings = get_settings()
 mcp_app = mcp.http_app()
@@ -58,7 +61,7 @@ async def authenticate_mcp(request: Request, call_next):
         expected = f"Bearer {key}".encode()
         provided = request.headers.get("authorization", "").encode()
         if not key or not compare_digest(provided, expected):
-            logging.getLogger(__name__).warning("event=mcp_access_denied")
+            emit_event(Event.REJECTED, Reason.MCP_ACCESS_DENIED, service="mcp", status_code=401)
             return JSONResponse(
                 {"detail": "Invalid MCP credentials"},
                 status_code=401,

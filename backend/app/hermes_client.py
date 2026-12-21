@@ -33,6 +33,7 @@ from acp.schema import (
 )
 
 from app.config import get_settings
+from app.events import Event, Reason, emit_event
 
 logger = logging.getLogger(__name__)
 
@@ -173,8 +174,13 @@ class HermesClientManager:
             raise HermesUnavailableError(f"Hermes working directory does not exist: {cwd}")
 
         environment = {key: os.environ[key] for key in _HERMES_ENVIRONMENT if key in os.environ}
+        emit_event(Event.SECURITY_BOUNDARY, Reason.HERMES_ENV_FILTERED, service="hermes")
         if settings.llm_api_key:
             environment.setdefault("OPENAI_API_KEY", settings.llm_api_key)
+        if settings.ai_api_ca_bundle:
+            for name in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):
+                if not environment.get(name):
+                    environment[name] = settings.ai_api_ca_bundle
         if settings.hermes_home:
             environment["HOME"] = settings.hermes_home
         identity = {}

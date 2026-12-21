@@ -7,7 +7,7 @@ from app.main import app, settings
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer incorrect"}])
 def test_mcp_rejects_missing_or_wrong_key(client, headers, caplog):
     assert client.post("/mcp", headers=headers).status_code == 401
-    assert "event=mcp_access_denied" in caplog.text
+    assert '"reason": "mcp_access_denied"' in caplog.text
     assert client.get("/health").status_code == 200
 
 

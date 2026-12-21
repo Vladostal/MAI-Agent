@@ -63,10 +63,22 @@ services:
       REQUESTS_CA_BUNDLE: ${AI_API_CA_BUNDLE:-}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_POLLING_TIMEOUT_SECONDS: ${TELEGRAM_POLLING_TIMEOUT_SECONDS:-10}
+      FIS_CALLS_PER_MINUTE: ${FIS_CALLS_PER_MINUTE:-120}
+      OWN_DB_CALLS_PER_MINUTE: ${OWN_DB_CALLS_PER_MINUTE:-240}
+      TELEGRAM_CALLS_PER_MINUTE: ${TELEGRAM_CALLS_PER_MINUTE:-120}
+      EMBEDDINGS_CALLS_PER_MINUTE: ${EMBEDDINGS_CALLS_PER_MINUTE:-120}
+      EPGU_CALLS_PER_MINUTE: ${EPGU_CALLS_PER_MINUTE:-60}
+      CRM_CALLS_PER_MINUTE: ${CRM_CALLS_PER_MINUTE:-60}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
+      AI_API_CA_BUNDLE: ${AI_API_CA_BUNDLE:-}
       # Hermes' tirith security scanner auto-downloads a binary from GitHub on
       # first use; the container has no unrestricted egress and the download
       # hangs the agent turn. Disable it (inherited by hermes-acp via env).
       TIRITH_ENABLED: "false"
+    # asyncio supports subprocess user/group switching; uvloop does not support
+    # these arguments used to run hermes-acp under the unprivileged account.
     command: ["sh", "-c", "chown -R hermes:hermes /home/hermes/.hermes && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --loop asyncio"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=3).close()"]
