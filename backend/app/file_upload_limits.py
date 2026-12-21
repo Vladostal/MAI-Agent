@@ -18,7 +18,7 @@ DAY_WINDOW = timedelta(days=1)
 
 
 class FileUploadLimitExceeded(Exception):
-    """The Web session has reached its rolling image-upload limit."""
+    """The chat has reached its rolling image-upload limit."""
 
     def __init__(self, retry_after_seconds: int) -> None:
         super().__init__(
@@ -56,10 +56,10 @@ def _oldest_since(db: Session, session_id: UUID, cutoff: datetime) -> datetime:
     return oldest
 
 
-def record_web_image_upload(
-    db: Session, session_id: UUID, *, now: datetime | None = None
+def record_image_upload(
+    db: Session, session_id: UUID, *, source: str = "web", now: datetime | None = None
 ) -> None:
-    """Count one Web image-upload attempt, enforcing rolling hourly/daily caps.
+    """Count one image-upload attempt, enforcing rolling hourly/daily caps.
 
     A row lock on the owning session serializes concurrent uploads in the same
     chat. Attempts count even if the image is later rejected, so repeatedly
@@ -70,15 +70,16 @@ def record_web_image_upload(
     hour_cutoff = now - HOUR_WINDOW
     day_cutoff = now - DAY_WINDOW
 
-    # Web session UUID is the only stable user-context key available here.
+    if source not in {"web", "telegram"}:
+        raise ValueError("Unsupported image-upload source")
     locked_session_id = db.scalar(
         select(AgentSession.id)
-        .where(AgentSession.id == session_id, AgentSession.source == "web")
+        .where(AgentSession.id == session_id, AgentSession.source == source)
         .with_for_update()
     )
     if locked_session_id is None:
         db.rollback()
-        raise ValueError("A Web chat session is required for image-upload accounting")
+        raise ValueError("A matching chat session is required for image-upload accounting")
     db.execute(
         delete(FileUploadEvent).where(
             FileUploadEvent.session_id == session_id,
@@ -103,3 +104,10 @@ def record_web_image_upload(
 
     db.add(FileUploadEvent(session_id=session_id, uploaded_at=now))
     db.commit()
+
+
+def record_web_image_upload(
+    db: Session, session_id: UUID, *, now: datetime | None = None
+) -> None:
+    """Compatibility wrapper for the Web chat route."""
+    record_image_upload(db, session_id, source="web", now=now)

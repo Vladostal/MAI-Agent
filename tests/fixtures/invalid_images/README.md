@@ -9,5 +9,4 @@ refresh them with `python scripts/generate_invalid_images.py`.
 | `truncated.png` | Incomplete PNG data |
 | `over_25_megapixels.png` | 25,005,000 pixels, above the 25 MP limit |
 | `gif_with_11_frames.gif` | More than 10 frames |
-| `oversized.png` | Larger than the current 10 MiB upload limit |
 | `invalid_base64.txt` | Invalid base64 text for the Web JSON payload |

@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     max_upload_size_bytes: int = 10 * 1024 * 1024
     max_image_size_bytes: int = 10 * 1024 * 1024
     embedding_dimensions: int = 1024
+    semantic_cache_similarity_threshold: float | None = Field(default=None, ge=0, le=1)
     official_source_domains: str = "mai.ru,priem.mai.ru"
     official_source_root_urls: str = "https://mai.ru,https://priem.mai.ru"
     telegram_bot_token: str | None = None

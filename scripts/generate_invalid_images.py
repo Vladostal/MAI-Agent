@@ -8,7 +8,6 @@ from pathlib import Path
 
 
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "invalid_images"
-MAX_IMAGE_SIZE = 10 * 1024 * 1024
 
 
 def png_chunk(kind: bytes, data: bytes) -> bytes:
@@ -54,9 +53,6 @@ def main() -> None:
     (OUTPUT_DIR / "truncated.png").write_bytes(valid_png[:-8])
     (OUTPUT_DIR / "over_25_megapixels.png").write_bytes(make_png(5001, 5000))
     (OUTPUT_DIR / "gif_with_11_frames.gif").write_bytes(make_gif(11))
-    (OUTPUT_DIR / "oversized.png").write_bytes(
-        valid_png + b"X" * (MAX_IMAGE_SIZE + 1 - len(valid_png))
-    )
     (OUTPUT_DIR / "invalid_base64.txt").write_text("%%%not-base64%%%\n", encoding="ascii")
 
     print(f"Generated invalid upload fixtures in {OUTPUT_DIR}")

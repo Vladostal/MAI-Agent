@@ -18,6 +18,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
+from math import ceil
 from typing import Any
 
 from acp import PROTOCOL_VERSION, Client, RequestError, connect_to_agent
@@ -124,6 +125,19 @@ class HermesClientManager:
         self._processes: dict[str, HermesProcess] = {}
         self._locks: dict[str, SessionLock] = {}
         self._starting = 0
+        self._model_unavailable_until = 0.0
+
+    @property
+    def is_overloaded(self) -> bool:
+        """Whether the Hermes process pool has reached 80% occupancy."""
+        capacity = get_settings().hermes_max_processes
+        occupied = len(self._processes) + self._starting
+        return occupied >= max(1, ceil(capacity * 0.8))
+
+    @property
+    def model_available(self) -> bool:
+        """Allow a probe after the short cooldown following an ACP failure."""
+        return monotonic() >= self._model_unavailable_until
 
     @asynccontextmanager
     async def _session(self, session_id: str):
@@ -314,6 +328,7 @@ class HermesClientManager:
                 await self._close_unlocked(session_id)
                 raise
             except Exception as exc:
+                self._model_unavailable_until = monotonic() + 30
                 await self._close_unlocked(session_id)
                 detail = (
                     "Hermes ACP prompt timed out"
@@ -327,6 +342,7 @@ class HermesClientManager:
             if response.stop_reason not in ("end_turn", "max_tokens"):
                 logger.warning("Hermes ACP prompt stop_reason=%s", response.stop_reason)
             answer = "".join(entry.callbacks.messages).strip()
+            self._model_unavailable_until = 0.0
             if answer:
                 entry.history.append({"role": "user", "content": text})
                 entry.history.append({"role": "assistant", "content": answer})

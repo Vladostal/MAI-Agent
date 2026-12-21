@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from io import BytesIO
 
 from PIL import Image, UnidentifiedImageError
@@ -15,6 +16,23 @@ SUPPORTED_FORMATS = {
     "WEBP": "image/webp",
     "GIF": "image/gif",
 }
+logger = logging.getLogger(__name__)
+
+
+def log_image_upload_rejected(source: str, reason: str, status_code: int) -> None:
+    """Write a structured security event without attachment data or user IDs."""
+    logger.warning(
+        "FILE_IMAGE_REJECTED source=%s reason=%s status_code=%d",
+        source,
+        reason,
+        status_code,
+        extra={
+            "event_code": "FILE_IMAGE_REJECTED",
+            "event_source": source,
+            "event_reason": reason,
+            "event_status_code": status_code,
+        },
+    )
 
 
 class InvalidImageError(ValueError):

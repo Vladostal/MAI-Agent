@@ -3,6 +3,7 @@
 The Hermes ACP layer (``hermes_manager``) is mocked; the database is real.
 """
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from types import SimpleNamespace
 from uuid import UUID
@@ -80,6 +81,96 @@ def test_send_message_replies_and_history_is_served(client, monkeypatch):
         {"role": "user", "content": "first"},
         {"role": "assistant", "content": "answered:first"},
     ]
+
+
+def test_cache_hit_skips_hermes_and_is_kept_in_web_history(client, monkeypatch):
+    state = _mock_hermes(monkeypatch)
+    async def approved_answer(db, question, *, has_image=False):
+        assert question == "Какие условия поступления на бюджет в 2025 году?"
+        assert has_image is False
+        return "Проверенный ответ приёмной комиссии."
+
+    monkeypatch.setattr("app.routers.chat.find_answer", approved_answer)
+    session_id = client.post("/chat/sessions", json={}).json()["id"]
+    response = client.post(
+        f"/chat/sessions/{session_id}/messages",
+        json={"content": "Какие условия поступления на бюджет в 2025 году?"},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"role": "assistant", "content": "Проверенный ответ приёмной комиссии."}
+    assert state["prompts"] == []
+    history = client.get(f"/chat/sessions/{session_id}/messages").json()
+    assert history[-2:] == [
+        {"role": "user", "content": "Какие условия поступления на бюджет в 2025 году?"},
+        {"role": "assistant", "content": "Проверенный ответ приёмной комиссии."},
+    ]
+
+
+def test_overload_disables_images_and_keeps_text_cache_only(client, monkeypatch):
+    state = _mock_hermes(monkeypatch)
+    monkeypatch.setattr(
+        hermes_client.HermesClientManager,
+        "is_overloaded",
+        property(lambda self: True),
+    )
+    monkeypatch.setattr(
+        hermes_client.HermesClientManager,
+        "model_available",
+        property(lambda self: True),
+    )
+    async def cache_miss(db, question, *, has_image=False):
+        return None
+
+    monkeypatch.setattr("app.routers.chat.find_answer", cache_miss)
+    session_id = client.post("/chat/sessions", json={}).json()["id"]
+    image = client.post(
+        f"/chat/sessions/{session_id}/messages",
+        json={"content": "Что изображено?", "image": {"data": "eA==", "mime_type": "image/png"}},
+    )
+    assert image.status_code == 503
+    text = client.post(
+        f"/chat/sessions/{session_id}/messages", json={"content": "обычный вопрос"}
+    )
+    assert text.status_code == 503
+    assert "только на вопросы из кэша" in text.json()["detail"]
+    assert state["prompts"] == []
+
+
+def test_twenty_parallel_ten_mib_images_do_not_break_text_chat(client, monkeypatch):
+    state = _mock_hermes(monkeypatch)
+
+    async def unique_session_start(session_id):
+        return f"hermes-{session_id}"
+
+    async def unique_prompt(session_id, hermes_session_id, text, content_blocks=None):
+        state["prompts"].append(content_blocks)
+        return f"answered:{text}", hermes_session_id
+
+    monkeypatch.setattr(hermes_manager, "start_session", unique_session_start)
+    monkeypatch.setattr(hermes_manager, "prompt", unique_prompt)
+    image = BytesIO()
+    Image.new("RGB", (1, 1), "blue").save(image, format="PNG")
+    png = image.getvalue()
+    png += b"\x00" * (10 * 1024 * 1024 - len(png))
+    encoded = base64.b64encode(png).decode("ascii")
+    session_ids = [client.post("/chat/sessions", json={}).json()["id"] for _ in range(20)]
+
+    def send_image(session_id):
+        response = client.post(
+            f"/chat/sessions/{session_id}/messages",
+            json={"content": "Что изображено?", "image": {"data": encoded, "mime_type": "image/png"}},
+        )
+        return response.status_code
+
+    with ThreadPoolExecutor(max_workers=20) as pool:
+        statuses = list(pool.map(send_image, session_ids))
+    assert statuses == [200] * 20
+    text = client.post(
+        f"/chat/sessions/{session_ids[0]}/messages", json={"content": "обычный текстовый запрос"}
+    )
+    assert text.status_code == 200
+    assert len(state["prompts"]) == 21
+
 
 
 def test_send_message_with_image_passes_content_blocks(client, monkeypatch):
