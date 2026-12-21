@@ -111,6 +111,7 @@ def test_stream_mode_returns_sse(stub_client):
         if line.startswith("data: ")
     ]
     assert chunks[-1] == "[DONE]"
+    assert json.loads(chunks[-2])["usage"]["total_tokens"] == 36
     first = json.loads(chunks[0])
     delta = first["choices"][0]["delta"]
     assert delta["tool_calls"][0]["function"]["name"] == "terminal"

@@ -2,7 +2,7 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     ports:
-      - "5433:5432"
+      - "5432:5432"
     environment:
       # The service (operational) database only. The agent's own database
       # (mai_agent) and the synthetic ФИС ГИА database (mai_fis_gia) are
@@ -29,6 +29,11 @@ services:
       HERMES_CWD: ${HERMES_CWD:-/app}
       ACP_STARTUP_TIMEOUT_SECONDS: ${ACP_STARTUP_TIMEOUT_SECONDS:-180}
       ACP_PROMPT_TIMEOUT_SECONDS: ${ACP_PROMPT_TIMEOUT_SECONDS:-60}
+      TOKEN_CALL_RESERVE: ${TOKEN_CALL_RESERVE:-128000}
+      TOKEN_DIALOG_LIMIT: ${TOKEN_DIALOG_LIMIT:-512000}
+      TOKEN_USER_DAILY_LIMIT: ${TOKEN_USER_DAILY_LIMIT:-1000000}
+      TOKEN_GLOBAL_DAILY_LIMIT: ${TOKEN_GLOBAL_DAILY_LIMIT:-10000000}
+      TOKEN_TRUSTED_PROXY: frontend
       HERMES_MAX_PROCESSES: ${HERMES_MAX_PROCESSES:-8}
       HERMES_IDLE_TIMEOUT_SECONDS: ${HERMES_IDLE_TIMEOUT_SECONDS:-900}
       MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://backend:8000/mcp}
@@ -59,6 +64,9 @@ services:
       # Hermes session store (state.db) + MEMORY.md: must survive container
       # recreation so agent sessions and long-term memory persist.
       - hermes_home:/root/.hermes
+      # Apply the current limits and ACP provider to existing volumes, too.
+      - ./backend/hermes-profile/config.yaml:/root/.hermes/config.yaml:ro
+      - ./backend/hermes-profile/plugins/model-providers/custom:/root/.hermes/plugins/model-providers/custom:ro
     depends_on:
       postgres:
         condition: service_healthy

@@ -4,7 +4,8 @@ Mocked: the Hermes ACP layer and the Telegram Bot API. The database is real.
 """
 import asyncio
 
-from app.hermes_client import hermes_manager
+from app.hermes_client import HermesUnavailableError, hermes_manager
+from app.model_guard import UNAVAILABLE
 from app import telegram_service as tg_module
 
 
@@ -15,7 +16,7 @@ def _mock_hermes(monkeypatch, hermes_session_id="hermes-lim-1"):
         state["started"].append(session_id)
         return hermes_session_id
 
-    async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None):
+    async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None, *, user_key=None):
         state["prompts"].append((session_id, text))
         return "answered", hermes_session_id
 
@@ -97,3 +98,16 @@ def test_telegram_accepts_message_of_exactly_4000(client, monkeypatch):
 
     assert state["prompts"] == [(state["started"][0], "б" * 4000)]
     assert fake.sent == ["answered"]
+
+
+def test_telegram_model_failure(client, monkeypatch):
+    _mock_hermes(monkeypatch)
+    fake = FakeBotAPI()
+    _install_fake_bot(monkeypatch, fake)
+
+    async def failed(*args, **kwargs):
+        raise HermesUnavailableError("private error")
+
+    monkeypatch.setattr(hermes_manager, "prompt", failed)
+    asyncio.run(tg_module.telegram_service._handle_update("token", _update(1, 902, "test")))
+    assert fake.sent == [UNAVAILABLE]

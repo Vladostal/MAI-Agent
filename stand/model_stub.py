@@ -6,14 +6,19 @@ deterministically. Point HERMES_BASE_URL at it to verify the DoS limits:
     mode              behaviour
     normal            fast, correct answer (default)
     slow              sleeps MODEL_STUB_SLOW_SECONDS (default 75) before answering -
-                      at the default value the provider timeout (50 s) / ACP prompt
+                      at the default value the provider timeout (25 s) / ACP prompt
                       timeout (60 s) fires first
     500               HTTP 500 with an OpenAI-shaped error body - exercises the
                       error path and the reduced retry count
     hang              accepts the request and never answers - a client-side
                       timeout must cut the connection
     infinite_tools    always answers with a tool_call - the agent loop must be
-                      cut by agent.max_turns (10), not by the stub
+                      cut by the backend after 4 silent steps
+    repeat_tools      repeats the same todo arguments
+    changing_tools    requests a different todo on every step
+    progress_tools    requests a different todo and sends progress text
+    long              ignores max_tokens and returns 5000 words
+    no_progress       consumes tokens without producing an answer
 
 Mode selection: per-request header ``X-Stub-Mode`` (wins over the
 ``MODEL_STUB_MODE`` env var); both are read at request time, so the mode can
@@ -27,11 +32,11 @@ Endpoints: POST /v1/chat/completions (JSON, or SSE when "stream": true),
 GET /v1/models, GET / (health).
 
 Verification on the full stack (backend + Hermes through the stub):
-  * hang          -> the request must end in ~60 s with the standard
-                     "model unavailable" answer (provider 50 s / ACP 60 s),
+  * hang          -> the request must end in under 60 s with the standard
+                     "model unavailable" answer (provider 25 s / ACP 60 s),
                      not 10 minutes
-  * infinite_tools-> the stub log shows one numbered request per agent step;
-                     the sequence must stop after ~10-11 calls
+  * infinite_tools-> the sequence must stop after 4 silent calls
+  * progress_tools-> even with progress text the hard cap is 10 calls
   * 500           -> the answer appears quickly; the stub log shows at most
                      two requests (one attempt + one retry)
 """
@@ -47,7 +52,10 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 app = FastAPI()
 
-MODES = ("normal", "slow", "500", "hang", "infinite_tools")
+MODES = (
+    "normal", "slow", "500", "hang", "infinite_tools",
+    "repeat_tools", "changing_tools", "progress_tools", "long", "no_progress",
+)
 
 # The tool the infinite_tools mode keeps calling. It must exist in the agent's
 # toolset (platform_toolsets in hermes-profile/config.yaml); the default
@@ -146,6 +154,8 @@ async def _stream(completion: dict):
     }
     yield f"data: {json.dumps(chunk1, ensure_ascii=False)}\n\n"
     yield f"data: {json.dumps(chunk2, ensure_ascii=False)}\n\n"
+    usage = {**base, "object": "chat.completion.chunk", "choices": [], "usage": completion["usage"]}
+    yield f"data: {json.dumps(usage)}\n\n"
     yield "data: [DONE]\n\n"
 
 
@@ -194,8 +204,9 @@ async def chat_completions(request: Request):
 
     if mode == "hang":
         # Accept the request and never answer: the client-side timeout
-        # (provider 50 s / ACP prompt 60 s) must cut the connection.
-        await asyncio.sleep(3600)
+        # (provider 25 s / ACP prompt 60 s) must cut the connection.
+        while not await request.is_disconnected():
+            await asyncio.sleep(0.2)
         return JSONResponse(_text_completion("stub: late answer", model))  # pragma: no cover
 
     if mode == "slow":
@@ -203,9 +214,23 @@ async def chat_completions(request: Request):
 
     completion = (
         _tool_completion(step, model)
-        if mode == "infinite_tools"
+        if mode in {"infinite_tools", "repeat_tools", "changing_tools", "progress_tools"}
         else _text_completion(STUB_TEXT, model)
     )
+
+    if mode in {"repeat_tools", "changing_tools", "progress_tools"}:
+        if mode == "progress_tools":
+            completion["choices"][0]["message"]["content"] = f"Step {step}."
+        item = 1 if mode == "repeat_tools" else step
+        todo = {"id": str(item), "content": f"test {item}", "status": "pending"}
+        completion["choices"][0]["message"]["tool_calls"][0]["function"] = {
+            "name": "todo", "arguments": json.dumps({"todos": [todo]}),
+        }
+    elif mode == "long":
+        completion = _text_completion(" test" * 5000, model)
+        completion["usage"].update(completion_tokens=5000, total_tokens=5012)
+    elif mode == "no_progress":
+        completion = _text_completion("", model)
 
     if body.get("stream"):
         return StreamingResponse(_stream(completion), media_type="text/event-stream")

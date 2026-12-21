@@ -1,7 +1,7 @@
 """Database engines for the three-database architecture.
 
 - ``engine`` / ``SessionLocal`` — the Backend's service database
-  (operational data only: agent_sessions, telegram_checkpoints, alembic).
+  (operational data only: agent_sessions, telegram_checkpoints, token_usage, alembic).
 - ``own_engine`` / ``OwnSessionLocal`` — the agent's own database
   (applicants, applications, ege_scores, ratings, knowledge_*); this is the
   database the ``sql_query`` MCP tool exposes to the agent.

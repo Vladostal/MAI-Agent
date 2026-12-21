@@ -69,7 +69,7 @@ def _mock_hermes(monkeypatch, hermes_session_id="hermes-tg-1"):
         state["resets"].append(session_id)
         return f"{hermes_session_id}-reset{len(state['resets'])}"
 
-    async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None):
+    async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None, *, user_key=None):
         state["prompts"].append((session_id, hermes_session_id, text, content_blocks))
         return "отвечу", hermes_session_id
 

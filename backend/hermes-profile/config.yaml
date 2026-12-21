@@ -20,6 +20,14 @@ agent:
   max_turns: 10
   api_max_retries: 1
 
+# In ACP 0.19 the memory/skill review starts after prompt completion,
+# writes a status line to JSON-RPC stdout and can bill the following turn.
+# Keep the memory tool and persistent store available inside normal turns.
+memory:
+  nudge_interval: 0
+skills:
+  creation_nudge_interval: 0
+
 # Named custom provider: the MAI relay. Auxiliary slots route through it
 # (provider: custom:mai) so their wire shape comes from the custom-provider
 # profile — the override in plugins/model-providers/custom/ projects
@@ -29,7 +37,7 @@ providers:
   mai:
     base_url: "${HERMES_BASE_URL}"
     key_env: OPENAI_API_KEY
-    request_timeout_seconds: 50
+    request_timeout_seconds: 25
 
 # Auxiliary tasks stay on the main (MAI relay) provider — never Nous.
 auxiliary:
@@ -40,6 +48,9 @@ auxiliary:
     provider: custom:mai
     reasoning_effort: low
   title_generation:
+    # The UI does not use Hermes titles. Background calls can outlive a
+    # prompt and consume the next turn's token budget and tool steps.
+    enabled: false
     provider: custom:mai
     reasoning_effort: low
   session_search:

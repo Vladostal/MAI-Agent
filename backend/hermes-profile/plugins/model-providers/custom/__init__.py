@@ -127,6 +127,15 @@ def _install_mai_httpx_fix() -> None:
         return
 
     def _fix_request(request) -> None:
+        # ACP 0.19 restores the previous process's base_url from state.db.
+        # Each new process must use its own loopback port and session key.
+        guard = os.environ.get("MAI_MODEL_GUARD_URL")
+        if guard and request.url.path.endswith("/chat/completions"):
+            request.url = _httpx_mod.URL(guard + "/chat/completions")
+            request.headers["host"] = request.url.netloc.decode("ascii")
+            request.headers.pop("x-api-key", None)
+            request.headers["authorization"] = "Bearer " + os.environ["OPENAI_API_KEY"]
+            return
         try:
             url = str(getattr(request, "url", "") or "")
         except Exception:
@@ -161,6 +170,21 @@ def _install_mai_httpx_fix() -> None:
 
 
 _install_mai_httpx_fix()
+
+
+if os.environ.get("MAI_MODEL_GUARD_URL"):
+    # ACP 0.19 also probes the saved URL for local model metadata. The guard
+    # only serves completions. Use the Hermes model catalog in this process.
+    from agent import model_metadata
+
+    def _guard_metadata(base_url: str, api_key: str = "", force_refresh: bool = False):
+        return {}
+
+    def _guard_context(model: str, base_url: str, api_key: str = ""):
+        return None
+
+    model_metadata.fetch_endpoint_model_metadata = _guard_metadata
+    model_metadata._query_local_context_length = _guard_context
 
 
 # ── Third fix: ACP toolset override (2026-11-21, re-scoped 2026-11-23) ───────
