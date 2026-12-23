@@ -70,6 +70,8 @@ def _mock_hermes(monkeypatch, hermes_session_id="hermes-tg-1"):
         return f"{hermes_session_id}-reset{len(state['resets'])}"
 
     async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None):
+        if hermes_session_id is None:
+            hermes_session_id = await fake_start(session_id)
         state["prompts"].append((session_id, hermes_session_id, text, content_blocks))
         return "отвечу", hermes_session_id
 
@@ -109,7 +111,7 @@ def test_start_creates_session_and_greets(client, monkeypatch):
 
     sessions = _telegram_sessions(777)
     assert len(sessions) == 1
-    assert sessions[0].hermes_session_id == "hermes-tg-1-1"
+    assert sessions[0].hermes_session_id is None
     assert fake.sent == ["Чат создан. Напишите вопрос — ответит агент МАИ."]
     # Second /start does not create a second session.
     asyncio.run(tg_module.telegram_service._handle_update("token", _update(2, 777, "/start")))

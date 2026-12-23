@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 import zlib
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:5173"
 REQUEST_TIMEOUT = 900  # Hermes replies with tool calls can be slow
 
 RESULTS: list[dict] = []

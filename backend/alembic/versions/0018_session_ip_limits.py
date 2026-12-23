@@ -1,13 +1,13 @@
-"""Track the creator IP for per-IP dialogue limits.
+"""Track creator IP for a rolling session creation limit.
 
-Revision ID: 0015_session_ip_limits
+Revision ID: 0018_session_ip_limits
 Revises: 0014_drop_external_data
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0015_session_ip_limits"
+revision = "0018_session_ip_limits"
 down_revision = "0014_drop_external_data"
 branch_labels = None
 depends_on = None

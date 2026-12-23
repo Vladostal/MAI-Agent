@@ -3,6 +3,7 @@
 The Hermes ACP layer (``hermes_manager``) is mocked; the database is real.
 """
 import base64
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -145,6 +146,25 @@ def test_two_sessions_are_isolated(client, monkeypatch):
     assert [item[1] for item in seen["prompts"]] == ["a", "b"]
     # Each prompt went to its own session id — contexts cannot mix.
     assert len({item[0] for item in seen["prompts"]}) == 2
+
+
+def test_session_creation_limit_is_five_per_ip_in_ten_minutes(client, monkeypatch):
+    from app.config import get_settings
+    from app.db import SessionLocal
+    from app.models import AgentSession
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "max_sessions_per_ip", 5)
+    monkeypatch.setattr(settings, "session_creation_window_seconds", 600)
+    for _ in range(5):
+        assert client.post("/chat/sessions", json={}).status_code == 201
+    assert client.post("/chat/sessions", json={}).status_code == 429
+
+    with SessionLocal() as db:
+        expired = db.query(AgentSession).first()
+        expired.created_at = datetime.now(UTC) - timedelta(minutes=11)
+        db.commit()
+    assert client.post("/chat/sessions", json={}).status_code == 201
 
 
 def test_image_instruction_is_prepended_for_prompts():

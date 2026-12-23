@@ -8,6 +8,7 @@ back through the ACP ``session/load`` replay.
 
 import base64
 import binascii
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
@@ -80,9 +81,13 @@ async def create_session(
         if existing is not None:
             return _session_dict(existing)
     if payload.source == "web":
+        cutoff = datetime.now(UTC) - timedelta(
+            seconds=get_settings().session_creation_window_seconds
+        )
         total = db.scalar(
             select(func.count()).select_from(AgentSession).where(
-                AgentSession.created_by_ip == client_ip
+                AgentSession.created_by_ip == client_ip,
+                AgentSession.created_at >= cutoff,
             )
         )
         if total >= get_settings().max_sessions_per_ip:

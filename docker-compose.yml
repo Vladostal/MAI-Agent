@@ -19,7 +19,7 @@ services:
       retries: 10
     networks:
       mai_net:
-        ipv4_address: 172.31.240.4
+        ipv4_address: 172.30.240.4
 
   backend:
     build:
@@ -33,7 +33,8 @@ services:
       ACP_STARTUP_TIMEOUT_SECONDS: ${ACP_STARTUP_TIMEOUT_SECONDS:-180}
       ACP_PROMPT_TIMEOUT_SECONDS: ${ACP_PROMPT_TIMEOUT_SECONDS:-600}
       HERMES_MAX_PROCESSES: ${HERMES_MAX_PROCESSES:-8}
-      MAX_SESSIONS_PER_IP: ${MAX_SESSIONS_PER_IP:-8}
+      MAX_SESSIONS_PER_IP: ${MAX_SESSIONS_PER_IP:-5}
+      SESSION_CREATION_WINDOW_SECONDS: ${SESSION_CREATION_WINDOW_SECONDS:-600}
       HERMES_IDLE_TIMEOUT_SECONDS: ${HERMES_IDLE_TIMEOUT_SECONDS:-900}
       MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://backend:8000/mcp}
       LLM_BASE_URL: ${LLM_BASE_URL:-${QWEN_BASE_URL:-https://api-ai.mai.ru/v1}}
@@ -50,7 +51,7 @@ services:
       # first use; the container has no unrestricted egress and the download
       # hangs the agent turn. Disable it (inherited by hermes-acp via env).
       TIRITH_ENABLED: "false"
-    command: ["sh", "-c", "python -m app.init_databases && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=172.31.240.2"]
+    command: ["sh", "-c", "python -m app.init_databases && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=172.30.240.2"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=3).close()"]
       interval: 5s
@@ -66,7 +67,7 @@ services:
         condition: service_healthy
     networks:
       mai_net:
-        ipv4_address: 172.31.240.3
+        ipv4_address: 172.30.240.3
 
   frontend:
     build:
@@ -78,7 +79,7 @@ services:
         condition: service_healthy
     networks:
       mai_net:
-        ipv4_address: 172.31.240.2
+        ipv4_address: 172.30.240.2
 
 volumes:
   postgres_data:
@@ -88,4 +89,4 @@ networks:
   mai_net:
     ipam:
       config:
-        - subnet: 172.31.240.0/24
+        - subnet: 172.30.240.0/24
