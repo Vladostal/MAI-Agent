@@ -1,4 +1,5 @@
 """Synthetic ФИС ГИА registry: fixture loader and MCP search tool."""
+import asyncio
 import json
 from datetime import date
 from pathlib import Path
@@ -122,7 +123,7 @@ def test_mcp_tool_returns_jsonable_result():
         first = db.scalars(select(SyntheticEgeCandidate)).first()
     from app.mcp_tools import search_synthetic_ege_results
 
-    result = search_synthetic_ege_results.fn(first.full_name, first.date_of_birth)
+    result = asyncio.run(search_synthetic_ege_results.fn(first.full_name, first.date_of_birth))
     assert isinstance(result, dict)
     assert result["match_count"] == 1
     json.dumps(result, ensure_ascii=False)  # fully serialisable

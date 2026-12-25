@@ -27,6 +27,8 @@ from app.hermes_client import (
     with_image_instruction,
 )
 from app.models import AgentSession
+from app.service_http import guarded_request, json_object
+from app.service_limits import Service, ServiceUnavailable
 from app.telegram_checkpoint import read_checkpoint, save_checkpoint
 
 logger = logging.getLogger(__name__)
@@ -42,6 +44,13 @@ IMAGE_MIME_BY_SUFFIX = {
 
 def _telegram_ssl_context() -> ssl.SSLContext:
     return ssl.create_default_context()
+
+
+def _telegram_response(response) -> dict:
+    data = json_object(response)
+    if not data.get("ok"):
+        raise ValueError("Telegram API returned an error")
+    return data
 
 
 class TelegramService:
@@ -71,15 +80,11 @@ class TelegramService:
             timeout=60,
             verify=_telegram_ssl_context(),
         ) as client:
-            response = await client.post(
-                f"https://api.telegram.org/bot{token}/{method}",
-                json=payload,
+            return await guarded_request(
+                Service.TELEGRAM,
+                lambda: client.post(f"https://api.telegram.org/bot{token}/{method}", json=payload),
+                decode=_telegram_response,
             )
-            response.raise_for_status()
-            data = response.json()
-            if not data.get("ok"):
-                raise RuntimeError(f"Telegram API error: {data}")
-            return data
 
     async def _send(self, token: str, chat_id: str, text: str) -> None:
         while text:
@@ -105,6 +110,9 @@ class TelegramService:
                 failed_attempts = 0
             try:
                 await self._handle_update(token, update)
+            except ServiceUnavailable:
+                # A Telegram outage must not consume the update retry allowance.
+                raise
             except Exception as exc:
                 failed_attempts += 1
                 logger.warning(
@@ -129,20 +137,18 @@ class TelegramService:
             while not self._stop.is_set():
                 try:
                     offset, failed_attempts = await asyncio.to_thread(read_checkpoint, bot_id)
-                    response = await client.post(
-                        f"https://api.telegram.org/bot{token}/getUpdates",
-                        json={
-                            "offset": offset,
-                            "timeout": get_settings().telegram_polling_timeout_seconds,
-                            "allowed_updates": ["message"],
-                        },
+                    data = await guarded_request(
+                        Service.TELEGRAM,
+                        lambda: client.post(
+                            f"https://api.telegram.org/bot{token}/getUpdates",
+                            json={
+                                "offset": offset,
+                                "timeout": get_settings().telegram_polling_timeout_seconds,
+                                "allowed_updates": ["message"],
+                            },
+                        ),
+                        decode=_telegram_response,
                     )
-                    response.raise_for_status()
-                    data = response.json()
-                    if not data.get("ok"):
-                        logger.error("Telegram getUpdates returned an error")
-                        await asyncio.sleep(2)
-                        continue
                     _, failed_attempts = await self._process_updates(
                         token, bot_id, data.get("result", []), offset, failed_attempts
                     )
@@ -150,6 +156,9 @@ class TelegramService:
                         await asyncio.sleep(2)
                 except asyncio.CancelledError:
                     raise
+                except ServiceUnavailable as exc:
+                    logger.warning("Telegram polling: %s", exc)
+                    await asyncio.sleep(max(3, exc.retry_after_seconds))
                 except Exception as exc:
                     logger.warning("Telegram polling failed: %s", exc)
                     await asyncio.sleep(3)
@@ -292,9 +301,12 @@ class TelegramService:
         if not path:
             return None
         async with httpx.AsyncClient(timeout=60, verify=_telegram_ssl_context()) as client:
-            response = await client.get(f"https://api.telegram.org/file/bot{token}/{path}")
-            response.raise_for_status()
-            return path, response.content
+            content = await guarded_request(
+                Service.TELEGRAM,
+                lambda: client.get(f"https://api.telegram.org/file/bot{token}/{path}"),
+                decode=lambda response: response.content,
+            )
+            return path, content
 
     async def _handle_photo(
         self, token: str, chat_id: str, photos: list[dict[str, Any]], caption: str

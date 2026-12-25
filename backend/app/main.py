@@ -2,14 +2,17 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from secrets import compare_digest
 
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import get_settings
 from app.db import engine
+from app.events import Event, Reason, emit_event
 from app.hermes_client import hermes_manager
 from app.mcp_tools import mcp
 from app.routers import chat
@@ -22,6 +25,8 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
+# Telegram's Bot API embeds the token in the URL, which HTTPX logs at INFO.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 settings = get_settings()
 mcp_app = mcp.http_app()
@@ -46,6 +51,24 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
+
+
+@app.middleware("http")
+async def authenticate_mcp(request: Request, call_next):
+    path = request.scope["path"]
+    if path == "/mcp" or path.startswith("/mcp/"):
+        key = settings.mcp_api_key.get_secret_value()
+        expected = f"Bearer {key}".encode()
+        provided = request.headers.get("authorization", "").encode()
+        if not key or not compare_digest(provided, expected):
+            emit_event(Event.REJECTED, Reason.MCP_ACCESS_DENIED, service="mcp", status_code=401)
+            return JSONResponse(
+                {"detail": "Invalid MCP credentials"},
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    return await call_next(request)
+
 
 app.include_router(chat.router)
 

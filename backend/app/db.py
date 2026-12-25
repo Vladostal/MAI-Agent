@@ -9,10 +9,8 @@
   (EGE results source); exposed to the agent read-only through the ФИС MCP
   tools.
 
-For non-SQLite URLs the other two databases live on the same Postgres
-server as the service database — only the database name differs (swapped
-in from ``own_db_name`` / ``fis_db_name``). For SQLite (unit tests) all
-three point at the same file.
+Each PostgreSQL database has its own connection URL. For SQLite (unit tests)
+all three point at the same file.
 """
 
 from collections.abc import Generator
@@ -35,16 +33,19 @@ if database_url.startswith("sqlite"):
     engine_options["connect_args"] = {"check_same_thread": False}
 
 
-def _url_for_db_name(url: str, db_name: str) -> str:
-    """Return ``url`` with the database name swapped for ``db_name``."""
-    if url.startswith("sqlite"):
+def _runtime_url(url: str | None, database: str, username: str, password: str):
+    if database_url.startswith("sqlite"):
+        return database_url
+    if url:
         return url
-    # str(URL) masks the password as '***' in SQLAlchemy 2.x; render it explicitly.
-    return make_url(url).set(database=db_name).render_as_string(hide_password=False)
+    # Local development uses the same server and independent runtime logins.
+    return make_url(database_url).set(database=database, username=username, password=password)
 
 
-def _make_engine(url: str):
+def _make_engine(url):
     options = dict(engine_options)
+    if make_url(url).get_backend_name() == "postgresql":
+        options.update(connect_args={"connect_timeout": 5}, pool_timeout=5)
     return create_engine(url, **options)
 
 
@@ -53,11 +54,15 @@ engine = _make_engine(database_url)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 # The agent's own database (sql_query MCP target).
-own_engine = _make_engine(_url_for_db_name(database_url, settings.own_db_name))
+own_engine = _make_engine(_runtime_url(
+    settings.own_database_url, "mai_agent", "mai_agent_runtime", settings.own_db_password.get_secret_value()
+))
 OwnSessionLocal = sessionmaker(bind=own_engine, autoflush=False, autocommit=False)
 
 # Synthetic ФИС ГИА database (ФИС MCP tools target).
-fis_engine = _make_engine(_url_for_db_name(database_url, settings.fis_db_name))
+fis_engine = _make_engine(_runtime_url(
+    settings.fis_database_url, "mai_fis_gia", "mai_fis_reader", settings.fis_db_password.get_secret_value()
+))
 FisSessionLocal = sessionmaker(bind=fis_engine, autoflush=False, autocommit=False)
 
 

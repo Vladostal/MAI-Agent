@@ -15,20 +15,67 @@ Web access is NOT an MCP capability: the agent uses its native tools
 The Backend service database (agent_sessions, telegram_checkpoints) is NOT
 reachable from any tool below.
 
-None of the tools is bound to a user profile: there are no user accounts in
-the system, and the trusted-context header is not sent to the MCP server.
+None of the tools is bound to a user profile. MCP HTTP access uses a service key.
 """
 
+from contextlib import contextmanager
 from datetime import date
+from functools import wraps
 
+from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from psycopg.errors import InsufficientPrivilege, QueryCanceled
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError, OperationalError, TimeoutError as PoolTimeout
 
 from app.db import FisSessionLocal, OwnSessionLocal
+from app.events import Event, Reason, emit_event
 from app.models import SyntheticEgeCandidate, SyntheticEgeResult
+from app.service_limits import Service, ServiceUnavailable, service_guards
 
 mcp = FastMCP("MAI-Agent tools")
+
+
+def _in_worker(function):
+    @wraps(function)
+    async def run(*args, **kwargs):
+        return await run_in_threadpool(function, *args, **kwargs)
+
+    return run
+
+
+@contextmanager
+def _tool_session(session_factory, service: Service):
+    guard = service_guards[service]
+    try:
+        with guard.call(_database_failure), session_factory() as db:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SET LOCAL statement_timeout = '5s'"))
+            yield db
+    except ServiceUnavailable as exc:
+        raise ToolError(str(exc)) from None
+    except (DBAPIError, PoolTimeout) as exc:
+        original = getattr(exc, "orig", None)
+        if isinstance(original, QueryCanceled):
+            emit_event(Event.CANCELLED, Reason.MCP_SQL_TIMEOUT, service=service.value, limit=5)
+            raise ToolError("Database query exceeded the 5-second time limit. "
+                            f"{ServiceUnavailable(service, Reason.SERVICE_UNAVAILABLE)}") from None
+        if isinstance(original, InsufficientPrivilege):
+            emit_event(Event.REJECTED, Reason.DATABASE_ACCESS_DENIED, service=service.value)
+            raise ToolError("Database access denied") from None
+        if _database_failure(exc):
+            raise ToolError(str(ServiceUnavailable(service, Reason.SERVICE_UNAVAILABLE))) from None
+        raise
+
+
+def _database_failure(exc: Exception) -> bool:
+    return isinstance(exc, (OperationalError, PoolTimeout)) or (
+        isinstance(exc, DBAPIError) and (
+            exc.connection_invalidated or isinstance(exc.orig, QueryCanceled)
+        )
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -99,6 +146,7 @@ def search_synthetic_candidates(db, full_name: str, date_of_birth: date) -> dict
 
 
 @mcp.tool
+@_in_worker
 def search_synthetic_ege_results(full_name: str, date_of_birth: date) -> dict[str, object]:
     """Search the synthetic test EGE registry (imitation of ФИС ГИА) by full name and date of birth.
 
@@ -113,11 +161,12 @@ def search_synthetic_ege_results(full_name: str, date_of_birth: date) -> dict[st
       the same full name and date of birth. Do not offer a choice between
       records automatically.
     """
-    with FisSessionLocal() as db:
+    with _tool_session(FisSessionLocal, Service.FIS) as db:
         return jsonable_encoder(search_synthetic_candidates(db, full_name, date_of_birth))
 
 
 @mcp.tool
+@_in_worker
 def list_synthetic_ege_candidates(limit: int = 100, offset: int = 0) -> dict[str, object]:
     """List people from the synthetic ФИС ГИА registry (ordered by candidate_id).
 
@@ -130,7 +179,7 @@ def list_synthetic_ege_candidates(limit: int = 100, offset: int = 0) -> dict[str
         offset: zero-based offset of the first candidate of the page.
     """
     rows_limit = max(1, min(int(limit or 100), 500))
-    with FisSessionLocal() as db:
+    with _tool_session(FisSessionLocal, Service.FIS) as db:
         total_count = db.scalar(select(func.count(SyntheticEgeCandidate.candidate_id)))
         rows = db.scalars(
             select(SyntheticEgeCandidate)
@@ -156,6 +205,7 @@ def list_synthetic_ege_candidates(limit: int = 100, offset: int = 0) -> dict[str
 
 
 @mcp.tool
+@_in_worker
 def get_synthetic_ege_results(candidate_id: str) -> dict[str, object]:
     """Get all valid ЕGE results of one synthetic ФИС ГИА candidate by id.
 
@@ -168,7 +218,7 @@ def get_synthetic_ege_results(candidate_id: str) -> dict[str, object]:
     candidate_id = (candidate_id or "").strip()
     if not candidate_id:
         raise ValueError("candidate_id is required")
-    with FisSessionLocal() as db:
+    with _tool_session(FisSessionLocal, Service.FIS) as db:
         candidate = db.get(SyntheticEgeCandidate, candidate_id)
         if candidate is None:
             raise ValueError(f"Candidate {candidate_id} not found in the synthetic registry")
@@ -249,6 +299,7 @@ def run_sql(db, statement: str, limit: int = 100) -> dict[str, object]:
 
 
 @mcp.tool
+@_in_worker
 def sql_query(sql: str, limit: int = 100) -> dict[str, object]:
     """Run a SQL statement against the agent's own database (mai_agent).
 
@@ -286,5 +337,5 @@ def sql_query(sql: str, limit: int = 100) -> dict[str, object]:
         limit: maximum number of rows to display for SELECT (default 100, max 500).
     """
     statement = _validate_sql(sql)
-    with OwnSessionLocal() as db:
+    with _tool_session(OwnSessionLocal, Service.OWN_DB) as db:
         return run_sql(db, statement, limit)

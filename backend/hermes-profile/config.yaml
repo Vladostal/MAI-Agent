@@ -1,6 +1,6 @@
 # =============================================================================
 # MAI-Agent container Hermes home (baked into the backend image at
-# /root/.hermes). Same shape as the host isolated profile
+# /home/hermes/.hermes). Same shape as the host isolated profile
 # (%LOCALAPPDATA%\MAI-Agent\acp): ACP + MAI relay (DeepSeek, OpenAI-compatible).
 # No secrets here — the MAI API key comes from the OPENAI_API_KEY env var
 # (compose injects it; providers.mai.key_env points at it).

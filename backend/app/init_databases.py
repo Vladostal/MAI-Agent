@@ -5,9 +5,9 @@ sure the Postgres server holds the three independent databases:
 
 - the Backend service database (name from ``DATABASE_URL``) — created by
   Postgres itself (``POSTGRES_DB``); alembic manages its schema;
-- the agent's own database (``own_db_name``, default ``mai_agent``) —
+- the agent's own database (``OWN_DATABASE_URL``) —
   applicants, applications, ege_scores, ratings, knowledge_*;
-- the synthetic ФИС ГИА database (``fis_db_name``, default ``mai_fis_gia``) —
+- the synthetic ФИС ГИА database (``FIS_DATABASE_URL``) —
   the EGE results source, seeded from ``fixtures/synthetic_ege_registry.json``.
 
 SQLite (unit tests) is a single file: no separate databases are needed and
@@ -17,10 +17,13 @@ only the table layouts are ensured.
 import json
 from pathlib import Path
 
-from sqlalchemy import inspect, text
+from psycopg import sql
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.db import Base, fis_engine, own_engine
+from app.db import Base, engine, fis_engine, own_engine
 from app.synthetic_ege_registry import SyntheticCandidateInput, SyntheticEgeInput, load_fixture
 from pydantic import TypeAdapter
 
@@ -72,42 +75,49 @@ CREATE TABLE IF NOT EXISTS ratings (
 """
 
 
-def _ensure_server_databases() -> None:
-    """Create the own/ФИС databases on the Postgres server (no-op if present)."""
-    from sqlalchemy.engine import make_url
-
-    settings = get_settings()
-    url = make_url(settings.database_url)
-    if url.get_backend_name() != "postgresql":
-        return
-    from sqlalchemy import create_engine
-
-    # Pass the URL object itself: str(URL) masks the password as '***'.
-    server_url = url.set(database="postgres")
-    # CREATE DATABASE cannot run inside a transaction block, so this
-    # connection is autocommit: each statement commits on its own.
-    server_engine = create_engine(server_url, isolation_level="AUTOCOMMIT")
+def _ensure_server_databases(admin_url, targets) -> None:
+    server_engine = create_engine(admin_url, isolation_level="AUTOCOMMIT")
     try:
         with server_engine.connect() as conn:
-            for db_name in (settings.own_db_name, settings.fis_db_name):
-                exists = conn.execute(
-                    text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": db_name}
-                ).scalar()
-                if not exists:
-                    # Database names are fixed identifiers from settings, not user input.
-                    conn.execute(text(f'CREATE DATABASE "{db_name}"'))
-                    print(f"[init-databases] created database {db_name}")
+            driver = conn.connection.driver_connection
+            for target in targets:
+                role = sql.Identifier(target.username)
+                if not driver.execute(
+                    "SELECT 1 FROM pg_roles WHERE rolname = %s", (target.username,)
+                ).fetchone():
+                    driver.execute(sql.SQL("CREATE ROLE {}").format(role))
+                driver.execute(
+                    sql.SQL("ALTER ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                            "NOREPLICATION NOBYPASSRLS PASSWORD {}").format(
+                        role, sql.Literal(target.password)
+                    )
+                )
+            for target in targets:
+                role = sql.Identifier(target.username)
+                database = sql.Identifier(target.database)
+                if not driver.execute(
+                    "SELECT 1 FROM pg_database WHERE datname = %s", (target.database,)
+                ).fetchone():
+                    driver.execute(sql.SQL("CREATE DATABASE {}").format(database))
+                driver.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC, {}").format(
+                    database, sql.SQL(", ").join(sql.Identifier(item.username) for item in targets)
+                ))
+                if target == targets[-1]:
+                    driver.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(database, role))
+                else:
+                    driver.execute(sql.SQL("ALTER DATABASE {} OWNER TO {}").format(database, role))
+                    driver.execute(sql.SQL("GRANT ALL ON DATABASE {} TO {}").format(database, role))
     finally:
         server_engine.dispose()
 
 
-def _seed_fis() -> None:
+def _seed_fis(admin_engine) -> None:
     """Ensure ФИС tables exist and hold the synthetic fixture (idempotent)."""
     tables = {
         "synthetic_ege_candidates": Base.metadata.tables["synthetic_ege_candidates"],
         "synthetic_ege_results": Base.metadata.tables["synthetic_ege_results"],
     }
-    with fis_engine.begin() as conn:
+    with admin_engine.begin() as conn:
         for table in tables.values():
             table.create(bind=conn, checkfirst=True)
 
@@ -116,13 +126,11 @@ def _seed_fis() -> None:
     results = TypeAdapter(list[SyntheticEgeInput]).validate_python(raw.get("results", []))
     if not candidates and not results:
         return
-    with fis_engine.connect() as conn:
+    with admin_engine.connect() as conn:
         existing = conn.execute(text("SELECT count(*) FROM synthetic_ege_candidates")).scalar()
     if existing:
         return  # registry already loaded; the fixture is the only supported writer
-    from app.db import FisSessionLocal
-
-    with FisSessionLocal() as db:
+    with Session(admin_engine) as db:
         load_fixture(db, candidates, results)
     print(f"[init-databases] seeded ФИС ГИА: {len(candidates)} candidates, {len(results)} results")
 
@@ -130,9 +138,6 @@ def _seed_fis() -> None:
 def _ensure_own() -> None:
     """Ensure the agent's own database layout (knowledge_* + business tables)."""
     is_postgres = own_engine.dialect.name == "postgresql"
-    if is_postgres:
-        with own_engine.begin() as conn:
-            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     knowledge_tables = [
         Base.metadata.tables["knowledge_sources"],
         Base.metadata.tables["knowledge_chunks"],
@@ -146,10 +151,35 @@ def _ensure_own() -> None:
                 conn.execute(text(statement))
 
 
+def _configure_database(admin_url, target, readonly: bool) -> None:
+    admin_engine = create_engine(admin_url.set(database=target.database))
+    role = sql.Identifier(target.username)
+    try:
+        if readonly:
+            _seed_fis(admin_engine)
+        with admin_engine.begin() as conn:
+            driver = conn.connection.driver_connection
+            driver.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
+            if readonly:
+                driver.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role))
+                driver.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA public TO {}").format(role))
+                return
+            driver.execute("CREATE EXTENSION IF NOT EXISTS vector")
+            driver.execute(sql.SQL("ALTER SCHEMA public OWNER TO {}").format(role))
+            # Existing installations created these tables under the bootstrap login.
+            tables = driver.execute(
+                "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+            ).fetchall()
+            for (name,) in tables:
+                driver.execute(sql.SQL("ALTER TABLE {} OWNER TO {}").format(
+                    sql.Identifier("public", name), role
+                ))
+    finally:
+        admin_engine.dispose()
+
+
 def main() -> None:
     if get_settings().database_url.startswith("sqlite"):
-        from app.db import engine
-
         with engine.begin() as conn:
             for table in (
                 Base.metadata.tables["knowledge_sources"],
@@ -161,9 +191,21 @@ def main() -> None:
         _seed_fis_sqlite()
         print("[init-databases] sqlite: single-file layout ensured")
         return
-    _ensure_server_databases()
+    settings = get_settings()
+    if not settings.database_admin_url:
+        raise RuntimeError("DATABASE_ADMIN_URL is required for PostgreSQL bootstrap")
+    admin_url = make_url(settings.database_admin_url)
+    targets = (engine.url, own_engine.url, fis_engine.url)
+    if (
+        any(not target.username or not target.password or not target.database for target in targets)
+        or len({target.username for target in targets} | {admin_url.username}) != 4
+        or len({target.database for target in targets}) != 3
+    ):
+        raise RuntimeError("Configure three distinct database names and four distinct database logins")
+    _ensure_server_databases(admin_url, targets)
+    for target in targets:
+        _configure_database(admin_url, target, readonly=target == fis_engine.url)
     _ensure_own()
-    _seed_fis()
     print("[init-databases] three-database layout ready")
 
 
