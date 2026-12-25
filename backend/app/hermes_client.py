@@ -5,7 +5,7 @@ session id (a UUID string). Each app session maps to one Hermes session
 (``hermes_session_id``); the conversation transcript and agent memory live
 in Hermes' own session store (``state.db``). A stored session is restored
 with ACP ``session/load``, which per the ACP spec replays the prior
-transcript back to the client as ``session_update`` notifications — the
+transcript back to the client as ``session_update`` notifications вЂ” the
 backend captures that replay as its history source instead of duplicating
 the transcript in its own database.
 """
@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
 from typing import Any
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from acp import PROTOCOL_VERSION, Client, RequestError, connect_to_agent
 from acp.schema import (
@@ -34,6 +36,8 @@ from acp.schema import (
 
 from app.config import get_settings
 from app.events import Event, Reason, emit_event
+from app.model_guard import ModelGuard, Turn, UNAVAILABLE
+from app.token_budget import BudgetExceeded, TokenBudget
 
 logger = logging.getLogger(__name__)
 
@@ -57,9 +61,9 @@ class HermesSessionLoadError(HermesUnavailableError):
 #: Without it, the model may try to locate tooling for opening the image
 #: instead of analyzing the inline pixels it already received.
 IMAGE_INLINE_INSTRUCTION = (
-    "К сообщению прикреплено изображение; оно передано тебе inline — пиксели доступны. "
-    "Проанализируй изображение непосредственно, не вызывая инструменты и не читая файлы. "
-    "Ответь по его содержимому.\n\n"
+    "Рљ СЃРѕРѕР±С‰РµРЅРёСЋ РїСЂРёРєСЂРµРїР»РµРЅРѕ РёР·РѕР±СЂР°Р¶РµРЅРёРµ; РѕРЅРѕ РїРµСЂРµРґР°РЅРѕ С‚РµР±Рµ inline вЂ” РїРёРєСЃРµР»Рё РґРѕСЃС‚СѓРїРЅС‹. "
+    "РџСЂРѕР°РЅР°Р»РёР·РёСЂСѓР№ РёР·РѕР±СЂР°Р¶РµРЅРёРµ РЅРµРїРѕСЃСЂРµРґСЃС‚РІРµРЅРЅРѕ, РЅРµ РІС‹Р·С‹РІР°СЏ РёРЅСЃС‚СЂСѓРјРµРЅС‚С‹ Рё РЅРµ С‡РёС‚Р°СЏ С„Р°Р№Р»С‹. "
+    "РћС‚РІРµС‚СЊ РїРѕ РµРіРѕ СЃРѕРґРµСЂР¶РёРјРѕРјСѓ.\n\n"
 )
 
 
@@ -74,7 +78,7 @@ class HermesCallbacks(Client):
     During a prompt turn, assistant text chunks of the current turn are
     collected into ``messages``. While a stored session is being loaded
     (``replaying`` flag), the spec-mandated history replay is collected into
-    ``replay`` as merged user/assistant messages — that is the backend's
+    ``replay`` as merged user/assistant messages вЂ” that is the backend's
     history source (Hermes is the single owner of the transcript).
     """
 
@@ -115,6 +119,8 @@ class HermesProcess:
     connection: Any
     callbacks: HermesCallbacks
     session_id: str
+    guard: ModelGuard | None = None
+    acp_total: int | None = 0
     last_used: float = field(default_factory=monotonic)
     #: Transcript for UI history: seeded from the session/load replay and
     #: appended to after each prompt turn.
@@ -189,7 +195,17 @@ class HermesClientManager:
                 "user": settings.hermes_user, "group": settings.hermes_user,
                 "extra_groups": (), "umask": 0o077,
             }
+        upstream = settings.hermes_base_url or settings.llm_base_url
+        guard = ModelGuard(upstream, environment.get("OPENAI_API_KEY") or settings.llm_api_key or "")
         try:
+            await guard.start()
+            # The local hop waits for up to two 25 s upstream attempts.
+            environment.update(
+                HERMES_BASE_URL=guard.base, OPENAI_API_KEY=guard.secret,
+                MAI_MODEL_GUARD_URL=guard.base,
+                HERMES_API_TIMEOUT="55", HERMES_DISABLE_LAZY_INSTALLS="1",
+            )
+            environment["NO_PROXY"] = environment.get("NO_PROXY", "") + ",127.0.0.1"
             process = await asyncio.create_subprocess_exec(
                 *command,
                 cwd=str(cwd),
@@ -201,7 +217,10 @@ class HermesClientManager:
                 env=environment,
                 **identity,
             )
-        except OSError as exc:
+        except (Exception, asyncio.CancelledError) as exc:
+            await guard.close()
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             raise HermesUnavailableError("Unable to start Hermes ACP") from exc
 
         connection = None
@@ -259,13 +278,15 @@ class HermesClientManager:
                     raise HermesSessionLoadError("Hermes no longer has the stored session")
                 history = list(callbacks.replay)
             return HermesProcess(
-                process, connection, callbacks, hermes_session_id, history=history
+                process, connection, callbacks, hermes_session_id, guard=guard, history=history
             )
         except (HermesUnavailableError, asyncio.CancelledError):
             await self._stop_process(process, connection)
+            await guard.close()
             raise
         except Exception as exc:
             await self._stop_process(process, connection)
+            await guard.close()
             detail = (
                 "Hermes ACP startup timed out"
                 if isinstance(exc, TimeoutError) else "Hermes ACP startup failed"
@@ -305,7 +326,7 @@ class HermesClientManager:
         Used by the Telegram ``/new`` command: the previous live process is
         terminated and a fresh ``new_session`` is opened, so the chat
         continues with a clean context. The old Hermes session itself is not
-        deleted — it stays in Hermes' own store (``state.db``); only the
+        deleted вЂ” it stays in Hermes' own store (``state.db``); only the
         live binding changes.
         """
         async with self._session(session_id):
@@ -318,9 +339,32 @@ class HermesClientManager:
         hermes_session_id: str,
         text: str,
         content_blocks: dict[str, str] | None = None,
+        *,
+        user_key: str | None = None,
     ) -> tuple[str, str]:
         async with self._session(session_id):
-            entry = await self._open(session_id, hermes_session_id)
+            user_key = user_key or "session:" + session_id
+            turn = Turn(TokenBudget(hermes_session_id, user_key))
+            # Reloading a cancelled process takes time too. Leave a second
+            # for ACP cancellation instead of starting a fresh 60 s timer.
+            timeout = get_settings().acp_prompt_timeout_seconds
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + timeout - min(1, timeout / 10)
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await asyncio.to_thread(turn.budget.check)
+                    entry = await self._open(session_id, hermes_session_id)
+            except TimeoutError:
+                turn.stop("acp_timeout")
+                return turn.fallback, hermes_session_id
+            except BudgetExceeded as exc:
+                turn.stop(exc.reason)
+                return turn.fallback, hermes_session_id
+            except SQLAlchemyError:
+                turn.stop("budget_storage")
+                return turn.fallback, hermes_session_id
+            if entry.session_id != hermes_session_id:
+                turn.budget = TokenBudget(entry.session_id, user_key)
             entry.callbacks.messages.clear()
             prompt_blocks: list[Any] = [TextContentBlock(type="text", text=text)]
             if content_blocks is not None:
@@ -331,11 +375,52 @@ class HermesClientManager:
                         mime_type=content_blocks["mime_type"],
                     )
                 )
+            if entry.guard:
+                entry.guard.turn = turn
+            task = asyncio.create_task(entry.connection.prompt(
+                session_id=entry.session_id, prompt=prompt_blocks
+            ))
+            stopped = asyncio.create_task(turn.stopped.wait())
             try:
-                response = await asyncio.wait_for(
-                    entry.connection.prompt(session_id=entry.session_id, prompt=prompt_blocks),
-                    timeout=get_settings().acp_prompt_timeout_seconds,
+                done, _ = await asyncio.wait(
+                    [task, stopped], timeout=max(0, deadline - loop.time()),
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
+                if not done:
+                    turn.stop("acp_timeout")
+                if turn.stopped.is_set():
+                    # Hermes 0.19 can carry an interrupted prompt into the next
+                    # request. Reload the saved session in a clean process.
+                    with suppress(Exception):
+                        async with asyncio.timeout(1):
+                            await entry.connection.cancel(session_id=entry.session_id)
+                            await asyncio.shield(task)
+                    await self._close_unlocked(session_id)
+                    return turn.fallback, entry.session_id
+                response = task.result()
+                if entry.guard:
+                    entry.guard.turn = None
+                usage = getattr(response, "usage", None)
+                # Hermes 0.19 reports cumulative usage for the live process.
+                total = getattr(usage, "total_tokens", None)
+                delta = None
+                if type(total) is int and total >= 0:
+                    if entry.acp_total is not None and total >= entry.acp_total:
+                        delta = total - entry.acp_total
+                    entry.acp_total = total
+                else:
+                    entry.acp_total = None
+                async with turn.lock:
+                    await turn.reconcile(delta)
+                logger.info("model_turn steps=%s acp_delta=%s tokens=%s",
+                            turn.steps, delta, turn.tokens if turn.usage_complete else None)
+                if turn.stopped.is_set():
+                    await self._close_unlocked(session_id)
+                    return turn.fallback, entry.session_id
+            except SQLAlchemyError:
+                await self._close_unlocked(session_id)
+                turn.stop("budget_storage")
+                return turn.fallback, entry.session_id
             except asyncio.CancelledError:
                 await self._close_unlocked(session_id)
                 raise
@@ -347,12 +432,20 @@ class HermesClientManager:
                 )
                 raise HermesUnavailableError(detail) from exc
             finally:
+                if entry.guard:
+                    entry.guard.turn = None
+                for pending in (task, stopped):
+                    pending.cancel()
+                await asyncio.gather(task, stopped, return_exceptions=True)
                 entry.last_used = monotonic()
             if response.stop_reason == "cancelled":
                 raise HermesUnavailableError("Hermes ACP prompt was cancelled")
             if response.stop_reason not in ("end_turn", "max_tokens"):
                 logger.warning("Hermes ACP prompt stop_reason=%s", response.stop_reason)
             answer = "".join(entry.callbacks.messages).strip()
+            if answer.startswith(("API call failed", "Error:", "HTTP 5", "Invalid API response")):
+                logger.warning("model_stop reason=hermes_error")
+                answer = UNAVAILABLE
             if answer:
                 entry.history.append({"role": "user", "content": text})
                 entry.history.append({"role": "assistant", "content": answer})
@@ -382,6 +475,8 @@ class HermesClientManager:
         entry = self._processes.pop(session_id, None)
         if entry is not None:
             await self._stop_process(entry.process, entry.connection)
+            if entry.guard:
+                await entry.guard.close()
 
     async def close_idle(self) -> None:
         deadline = monotonic() - get_settings().hermes_idle_timeout_seconds

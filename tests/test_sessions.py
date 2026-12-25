@@ -18,7 +18,7 @@ def _mock_hermes(monkeypatch, hermes_session_id="hermes-abc-123"):
     async def fake_start(session_id):
         return state["hermes_session_id"]
 
-    async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None):
+    async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None, *, user_key=None):
         if content_blocks is not None:
             return f"answered-image:{content_blocks['mime_type']}", state["hermes_session_id"]
         return f"answered:{text}", state["hermes_session_id"]
@@ -129,7 +129,7 @@ def test_two_sessions_are_isolated(client, monkeypatch):
     async def fake_start(session_id):
         return f"hermes-{session_id[:8]}"
 
-    async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None):
+    async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None, *, user_key=None):
         seen["prompts"].append((session_id, text))
         return f"answer-{session_id[:8]}", hermes_session_id
 

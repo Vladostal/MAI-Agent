@@ -48,7 +48,12 @@ services:
       HERMES_USER: hermes
       HERMES_HOME: /home/hermes
       ACP_STARTUP_TIMEOUT_SECONDS: ${ACP_STARTUP_TIMEOUT_SECONDS:-180}
-      ACP_PROMPT_TIMEOUT_SECONDS: ${ACP_PROMPT_TIMEOUT_SECONDS:-600}
+      ACP_PROMPT_TIMEOUT_SECONDS: ${ACP_PROMPT_TIMEOUT_SECONDS:-60}
+      TOKEN_CALL_RESERVE: ${TOKEN_CALL_RESERVE:-128000}
+      TOKEN_DIALOG_LIMIT: ${TOKEN_DIALOG_LIMIT:-512000}
+      TOKEN_USER_DAILY_LIMIT: ${TOKEN_USER_DAILY_LIMIT:-1000000}
+      TOKEN_GLOBAL_DAILY_LIMIT: ${TOKEN_GLOBAL_DAILY_LIMIT:-10000000}
+      TOKEN_TRUSTED_PROXY: frontend
       HERMES_MAX_PROCESSES: ${HERMES_MAX_PROCESSES:-8}
       HERMES_IDLE_TIMEOUT_SECONDS: ${HERMES_IDLE_TIMEOUT_SECONDS:-900}
       MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://backend:8000/mcp}
@@ -92,6 +97,9 @@ services:
       # Hermes session store (state.db) + MEMORY.md: must survive container
       # recreation so agent sessions and long-term memory persist.
       - hermes_home:/home/hermes/.hermes
+      # Apply the current limits and ACP provider to existing volumes, too.
+      - ./backend/hermes-profile/config.yaml:/home/hermes/.hermes/config.yaml:ro
+      - ./backend/hermes-profile/plugins/model-providers/custom:/home/hermes/.hermes/plugins/model-providers/custom:ro
     depends_on:
       database-init:
         condition: service_completed_successfully

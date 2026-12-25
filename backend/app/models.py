@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     Date,
     DateTime,
@@ -26,6 +27,18 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
+
+
+class TokenUsage(Base):
+    """Service DB only. Counters include outstanding reservations."""
+
+    __tablename__ = "token_usage"
+    __table_args__ = (CheckConstraint("tokens >= 0", name="ck_token_usage_nonnegative"),)
+
+    scope: Mapped[str] = mapped_column(String(8), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(64), primary_key=True)
+    period: Mapped[date] = mapped_column(Date, primary_key=True)
+    tokens: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class AgentSession(Base):

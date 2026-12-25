@@ -1,7 +1,7 @@
 from functools import lru_cache
 from secrets import token_urlsafe
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,12 +17,19 @@ class Settings(BaseSettings):
     own_db_password: SecretStr = SecretStr("agent_dev")
     fis_db_password: SecretStr = SecretStr("fis_dev")
     acp_transport: str = "stdio"
+    hermes_base_url: str | None = None
     hermes_command: str = "hermes-acp"
     hermes_cwd: str = "."
     hermes_user: str | None = None
     hermes_home: str | None = None
     acp_startup_timeout_seconds: int = 60
-    acp_prompt_timeout_seconds: int = 600
+    acp_prompt_timeout_seconds: int = 60
+    token_dialog_limit: int = Field(default=512_000, ge=1)
+    token_user_daily_limit: int = Field(default=1_000_000, ge=1)
+    token_global_daily_limit: int = Field(default=10_000_000, ge=1)
+    # Maximum total tokens per attempt, including context and answer.
+    token_call_reserve: int = Field(default=128_000, ge=1)
+    token_trusted_proxy: str | None = None
     hermes_max_processes: int = Field(default=8, ge=1)
     hermes_idle_timeout_seconds: int = Field(default=900, ge=1)
     mcp_public_url: str = "http://localhost:8000/mcp"
@@ -59,6 +66,14 @@ class Settings(BaseSettings):
     @classmethod
     def generate_mcp_key_if_empty(cls, value):
         return value or token_urlsafe(32)
+
+    @model_validator(mode="after")
+    def validate_token_limits(self):
+        if self.token_call_reserve > min(
+            self.token_dialog_limit, self.token_user_daily_limit, self.token_global_daily_limit
+        ):
+            raise ValueError("TOKEN_CALL_RESERVE must fit in each token budget")
+        return self
 
 
 @lru_cache
