@@ -53,6 +53,10 @@ class HermesUnavailableError(RuntimeError):
     """Raised when the configured Hermes ACP process cannot be used."""
 
 
+class HermesBusyError(HermesUnavailableError):
+    """Capacity or same-session concurrency limit was reached."""
+
+
 class HermesSessionLoadError(HermesUnavailableError):
     """The agent explicitly rejected loading a stored session."""
 
@@ -140,12 +144,17 @@ class HermesClientManager:
         self._starting = 0
 
     @asynccontextmanager
-    async def _session(self, session_id: str):
+    async def _session(self, session_id: str, reject_if_busy: bool = False):
         entry = self._locks.setdefault(session_id, SessionLock())
         entry.users += 1
         try:
-            async with entry.lock:
+            if reject_if_busy and entry.lock.locked():
+                raise HermesBusyError("Another request is already running for this session")
+            await entry.lock.acquire()
+            try:
                 yield
+            finally:
+                entry.lock.release()
         finally:
             entry.users -= 1
             if not entry.users:
@@ -300,7 +309,7 @@ class HermesClientManager:
         await self._close_unlocked(session_id)
         await self.close_idle()
         if len(self._processes) + self._starting >= get_settings().hermes_max_processes:
-            raise HermesUnavailableError("Hermes is busy. Please retry.")
+            raise HermesBusyError("Hermes is busy. Please retry.")
         self._starting += 1
         try:
             try:
@@ -336,15 +345,15 @@ class HermesClientManager:
     async def prompt(
         self,
         session_id: str,
-        hermes_session_id: str,
+        hermes_session_id: str | None,
         text: str,
         content_blocks: dict[str, str] | None = None,
         *,
         user_key: str | None = None,
     ) -> tuple[str, str]:
-        async with self._session(session_id):
+        async with self._session(session_id, reject_if_busy=True):
             user_key = user_key or "session:" + session_id
-            turn = Turn(TokenBudget(hermes_session_id, user_key))
+            turn = Turn(TokenBudget(hermes_session_id or session_id, user_key))
             # Reloading a cancelled process takes time too. Leave a second
             # for ACP cancellation instead of starting a fresh 60 s timer.
             timeout = get_settings().acp_prompt_timeout_seconds
@@ -462,13 +471,13 @@ class HermesClientManager:
         """
         if hermes_session_id is None:
             return []
-        async with self._session(session_id):
+        async with self._session(session_id, reject_if_busy=True):
             entry = await self._open(session_id, hermes_session_id)
             return [dict(item) for item in entry.history]
 
-    async def close_session(self, session_id: str) -> None:
+    async def close_session(self, session_id: str, reject_if_busy: bool = False) -> None:
         """Terminate the live Hermes process for a session (if any)."""
-        async with self._session(session_id):
+        async with self._session(session_id, reject_if_busy=reject_if_busy):
             await self._close_unlocked(session_id)
 
     async def _close_unlocked(self, session_id: str) -> None:

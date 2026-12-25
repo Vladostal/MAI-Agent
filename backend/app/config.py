@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     token_call_reserve: int = Field(default=128_000, ge=1)
     token_trusted_proxy: str | None = None
     hermes_max_processes: int = Field(default=8, ge=1)
+    max_sessions_per_ip: int = Field(default=5, ge=1)
+    session_creation_window_seconds: int = Field(default=600, ge=1)
     hermes_idle_timeout_seconds: int = Field(default=900, ge=1)
     mcp_public_url: str = "http://localhost:8000/mcp"
     mcp_api_key: SecretStr = Field(default_factory=lambda: SecretStr(token_urlsafe(32)))

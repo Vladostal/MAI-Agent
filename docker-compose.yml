@@ -22,6 +22,9 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    networks:
+      mai_net:
+        ipv4_address: 172.30.240.4
 
   database-init:
     build:
@@ -55,6 +58,8 @@ services:
       TOKEN_GLOBAL_DAILY_LIMIT: ${TOKEN_GLOBAL_DAILY_LIMIT:-10000000}
       TOKEN_TRUSTED_PROXY: frontend
       HERMES_MAX_PROCESSES: ${HERMES_MAX_PROCESSES:-8}
+      MAX_SESSIONS_PER_IP: ${MAX_SESSIONS_PER_IP:-5}
+      SESSION_CREATION_WINDOW_SECONDS: ${SESSION_CREATION_WINDOW_SECONDS:-600}
       HERMES_IDLE_TIMEOUT_SECONDS: ${HERMES_IDLE_TIMEOUT_SECONDS:-900}
       MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://backend:8000/mcp}
       MCP_API_KEY: ${MCP_API_KEY:-}
@@ -84,14 +89,12 @@ services:
       TIRITH_ENABLED: "false"
     # asyncio supports subprocess user/group switching; uvloop does not support
     # these arguments used to run hermes-acp under the unprivileged account.
-    command: ["sh", "-c", "chown -R hermes:hermes /home/hermes/.hermes && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --loop asyncio"]
+    command: ["sh", "-c", "chown hermes:hermes /home/hermes/.hermes && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --loop asyncio --proxy-headers --forwarded-allow-ips=172.30.240.2"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=3).close()"]
       interval: 5s
       timeout: 4s
       retries: 12
-    ports:
-      - "8000:8000"
     volumes:
       - ./certs:/app/certs:ro
       # Hermes session store (state.db) + MEMORY.md: must survive container
@@ -103,6 +106,9 @@ services:
     depends_on:
       database-init:
         condition: service_completed_successfully
+    networks:
+      mai_net:
+        ipv4_address: 172.30.240.3
 
   frontend:
     build:
@@ -112,7 +118,16 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    networks:
+      mai_net:
+        ipv4_address: 172.30.240.2
 
 volumes:
   postgres_data:
   hermes_home:
+
+networks:
+  mai_net:
+    ipam:
+      config:
+        - subnet: 172.30.240.0/24

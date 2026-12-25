@@ -9,25 +9,32 @@ back through the ACP ``session/load`` replay.
 import asyncio
 import base64
 import binascii
+from datetime import UTC, datetime, timedelta
 import logging
 import socket
 from ipaddress import ip_address
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 from uuid import UUID
 
 from app.config import get_settings
-from app.db import get_db
-from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
+from app.db import SessionLocal, get_db
+from app.hermes_client import HermesBusyError, HermesUnavailableError, hermes_manager, with_image_instruction
 from app.models import AgentSession
 from app.model_guard import UNAVAILABLE
+from app.rate_limit import rate_limiter
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 logger = logging.getLogger(__name__)
 _IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+
+
+def _limit(scope: str, key: str, count: int) -> None:
+    if not rate_limiter.allow(scope, key, count):
+        raise HTTPException(status_code=429, detail="Too many requests. Please retry later.")
 
 
 class SessionCreate(BaseModel):
@@ -86,8 +93,10 @@ def _session_dict(session: AgentSession) -> dict[str, object]:
 
 @router.post("/sessions", status_code=status.HTTP_201_CREATED)
 async def create_session(
-    payload: SessionCreate, db: Session = Depends(get_db)
+    payload: SessionCreate, request: Request, db: Session = Depends(get_db)
 ) -> dict[str, object]:
+    client_ip = request.client.host if request.client else "unknown"
+    _limit("session-create", client_ip, 6)
     if payload.source == "telegram" and payload.external_id:
         # Telegram chat id maps to exactly one session.
         existing = db.scalar(
@@ -98,17 +107,26 @@ async def create_session(
         )
         if existing is not None:
             return _session_dict(existing)
-    session = AgentSession(source=payload.source, external_id=payload.external_id)
+    if payload.source == "web":
+        cutoff = datetime.now(UTC) - timedelta(
+            seconds=get_settings().session_creation_window_seconds
+        )
+        total = db.scalar(
+            select(func.count()).select_from(AgentSession).where(
+                AgentSession.created_by_ip == client_ip,
+                AgentSession.created_at >= cutoff,
+            )
+        )
+        if total >= get_settings().max_sessions_per_ip:
+            raise HTTPException(status_code=429, detail="Session limit for this IP has been reached")
+    session = AgentSession(
+        source=payload.source,
+        external_id=payload.external_id,
+        created_by_ip=client_ip if payload.source == "web" else None,
+    )
     db.add(session)
     db.commit()
     db.refresh(session)
-    try:
-        session.hermes_session_id = await hermes_manager.start_session(str(session.id))
-    except HermesUnavailableError as exc:
-        db.delete(session)
-        db.commit()
-        raise HTTPException(status_code=503, detail=UNAVAILABLE) from exc
-    db.commit()
     return _session_dict(session)
 
 
@@ -119,13 +137,20 @@ def get_session(session_id: UUID, db: Session = Depends(get_db)) -> dict[str, ob
 
 @router.get("/sessions/{session_id}/messages")
 async def list_messages(
-    session_id: UUID, db: Session = Depends(get_db)
+    session_id: UUID, request: Request, db: Session = Depends(get_db)
 ) -> list[dict[str, object]]:
+    client_ip = request.client.host if request.client else "unknown"
+    _limit("history-ip", client_ip, 12)
     session = _session_or_404(db, session_id)
+    _limit("history-session", str(session_id), 10)
     if not session.hermes_session_id:
         return []
+    hermes_session_id = session.hermes_session_id
+    db.close()
     try:
-        return await hermes_manager.history(str(session.id), session.hermes_session_id)
+        return await hermes_manager.history(str(session_id), hermes_session_id)
+    except HermesBusyError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except HermesUnavailableError as exc:
         raise HTTPException(status_code=503, detail=UNAVAILABLE) from exc
 
@@ -137,9 +162,13 @@ async def send_message(
     request: Request,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
+    client_ip = request.client.host if request.client else "unknown"
+    _limit("message-ip", client_ip, 60)
+    _limit("message-session", str(session_id), 10)
     session = _session_or_404(db, session_id)
-    if not session.hermes_session_id:
-        raise HTTPException(status_code=409, detail="Hermes session is not initialized")
+    hermes_session_id = session.hermes_session_id
+    app_session_id = str(session.id)
+    db.close()
 
     content_blocks = None
     prompt_text = payload.content
@@ -160,20 +189,22 @@ async def send_message(
     db.rollback()
     try:
         response, used_hermes_session_id = await hermes_manager.prompt(
-            str(session_id),
-            previous,
+            app_session_id,
+            hermes_session_id,
             prompt_text,
             content_blocks=content_blocks,
             user_key=await web_user_key(request),
         )
+    except HermesBusyError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except HermesUnavailableError:
         return {"role": "assistant", "content": UNAVAILABLE}
-    if used_hermes_session_id and used_hermes_session_id != previous:
+    if used_hermes_session_id and used_hermes_session_id != hermes_session_id:
         # Stale session after a restart: the manager fell back to a fresh
         # Hermes session — persist it for the next message.
         db.execute(
             update(AgentSession)
-            .where(AgentSession.id == session_id, AgentSession.hermes_session_id == previous)
+            .where(AgentSession.id == session_id, AgentSession.hermes_session_id == hermes_session_id)
             .values(hermes_session_id=used_hermes_session_id)
         )
         db.commit()
