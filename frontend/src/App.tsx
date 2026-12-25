@@ -5,6 +5,7 @@ import {
   createChatSession,
   deleteChatSession,
   getChatMessages,
+  MAX_IMAGE_SIZE_BYTES,
   requestErrorMessage,
   sendChatMessage
 } from "./api";
@@ -187,6 +188,10 @@ export function App() {
     event.target.value = "";
     if (!file || pending) return;
     setError("");
+    if (file.size > MAX_IMAGE_SIZE_BYTES) {
+      setError("Изображение слишком большое. Максимальный размер — 10 МиБ.");
+      return;
+    }
     try {
       const data = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();

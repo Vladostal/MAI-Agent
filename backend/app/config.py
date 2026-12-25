@@ -58,11 +58,12 @@ class Settings(BaseSettings):
     embeddings_calls_per_minute: int = Field(default=120, ge=1)
     epgu_calls_per_minute: int = Field(default=60, ge=1)
     crm_calls_per_minute: int = Field(default=60, ge=1)
+    semantic_cache_similarity_threshold: float | None = Field(default=None, ge=0, le=1)
     official_source_domains: str = "mai.ru,priem.mai.ru"
     official_source_root_urls: str = "https://mai.ru,https://priem.mai.ru"
     telegram_bot_token: str | None = None
     telegram_polling_timeout_seconds: int = 10
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore", env_ignore_empty=True)
 
     @field_validator("mcp_api_key", mode="before")
     @classmethod

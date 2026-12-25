@@ -69,7 +69,8 @@ def test_missing_stored_session_reopens(monkeypatch, load_response):
     processes, connections = [], []
 
     async def spawn(*args, **kwargs):
-        assert kwargs["env"]["OPENAI_API_KEY"] == "test-model-key"
+        assert kwargs["env"]["OPENAI_API_KEY"] not in ("", "test-model-key")
+        assert kwargs["env"]["MAI_MODEL_GUARD_URL"] == kwargs["env"]["HERMES_BASE_URL"]
         assert "TELEGRAM_BOT_TOKEN" not in kwargs["env"]
         assert "DATABASE_URL" not in kwargs["env"]
         process = Process()

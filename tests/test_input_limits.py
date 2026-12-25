@@ -17,6 +17,8 @@ def _mock_hermes(monkeypatch, hermes_session_id="hermes-lim-1"):
         return hermes_session_id
 
     async def fake_prompt(session_id, hermes_session_id, text, content_blocks=None, *, user_key=None):
+        if hermes_session_id is None:
+            hermes_session_id = await fake_start(session_id)
         state["prompts"].append((session_id, text))
         return "answered", hermes_session_id
 

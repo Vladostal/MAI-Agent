@@ -7,7 +7,7 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       # The service (operational) database only. The agent's own database
       # (mai_agent) and the synthetic ФИС ГИА database (mai_fis_gia) are
@@ -22,9 +22,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
-    networks:
-      mai_net:
-        ipv4_address: 172.30.240.4
 
   database-init:
     build:
@@ -81,6 +78,8 @@ services:
       CRM_CALLS_PER_MINUTE: ${CRM_CALLS_PER_MINUTE:-60}
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}
+      SEMANTIC_CACHE_SIMILARITY_THRESHOLD: ${SEMANTIC_CACHE_SIMILARITY_THRESHOLD:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
       AI_API_CA_BUNDLE: ${AI_API_CA_BUNDLE:-}
       # Hermes' tirith security scanner auto-downloads a binary from GitHub on
@@ -89,7 +88,7 @@ services:
       TIRITH_ENABLED: "false"
     # asyncio supports subprocess user/group switching; uvloop does not support
     # these arguments used to run hermes-acp under the unprivileged account.
-    command: ["sh", "-c", "chown hermes:hermes /home/hermes/.hermes && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --loop asyncio --proxy-headers --forwarded-allow-ips=172.30.240.2"]
+    command: ["sh", "-c", "chown hermes:hermes /home/hermes/.hermes && alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --loop asyncio --no-proxy-headers"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=3).close()"]
       interval: 5s
@@ -106,9 +105,6 @@ services:
     depends_on:
       database-init:
         condition: service_completed_successfully
-    networks:
-      mai_net:
-        ipv4_address: 172.30.240.3
 
   frontend:
     build:
@@ -118,16 +114,7 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-    networks:
-      mai_net:
-        ipv4_address: 172.30.240.2
 
 volumes:
   postgres_data:
   hermes_home:
-
-networks:
-  mai_net:
-    ipam:
-      config:
-        - subnet: 172.30.240.0/24

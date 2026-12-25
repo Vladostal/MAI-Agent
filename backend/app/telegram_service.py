@@ -11,16 +11,17 @@ import logging
 import base64
 import ssl
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import httpx
+from app.file_upload_limits import FileUploadLimitExceeded, record_image_upload
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import SessionLocal
+from app.files import InvalidImageError, log_image_upload_rejected, validate_image
 from app.hermes_client import (
     HermesBusyError,
     HermesUnavailableError,
@@ -28,6 +29,7 @@ from app.hermes_client import (
     with_image_instruction,
 )
 from app.models import AgentSession
+from app.semantic_cache import find_answer, store_cached_exchange
 from app.service_http import guarded_request, json_object
 from app.service_limits import Service, ServiceUnavailable
 from app.model_guard import UNAVAILABLE
@@ -276,9 +278,7 @@ class TelegramService:
                 db.commit()
                 db.refresh(session)
             try:
-                # reset_session opens a FRESH Hermes session and terminates
-                # the previous live process; start_session would keep the
-                # running process (and its context) when one already exists.
+                # Release the old context now and start Hermes on the next message.
                 await hermes_manager.close_session(str(session.id), reject_if_busy=True)
                 session.hermes_session_id = None
             except HermesUnavailableError as exc:
@@ -310,17 +310,36 @@ class TelegramService:
             return
         largest = max(photos, key=lambda item: int(item.get("file_size", 0)))
         if int(largest.get("file_size") or 0) > get_settings().max_image_size_bytes:
+            log_image_upload_rejected("telegram", "encoded_size", 413)
             await self._send(token, chat_id, "Изображение слишком большое.")
             return
         downloaded = await self._download_file(token, str(largest.get("file_id", "")))
         if downloaded is None:
             await self._send(token, chat_id, "Не удалось получить изображение.")
             return
-        file_path, content = downloaded
-        filename = Path(file_path).name[:255]
-        mime = IMAGE_MIME_BY_SUFFIX.get(Path(filename).suffix.lower(), "image/jpeg")
-        if mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
-            await self._send(token, chat_id, "Не поддерживаемый тип изображения.")
+        _, content = downloaded
+        try:
+            mime = await asyncio.to_thread(
+                validate_image, content, None, get_settings().max_image_size_bytes
+            )
+        except InvalidImageError as exc:
+            log_image_upload_rejected(
+                "telegram", str(exc), 413 if str(exc) == "Image is too large" else 422
+            )
+            await self._send(token, chat_id, exc.user_message)
+            return
+        session_ids = await self._ensure_session(chat_id)
+        if session_ids is None:
+            await self._send(token, chat_id, "Агент временно недоступен: попробуйте позже.")
+            return
+        app_session_id, _ = session_ids
+        try:
+            await asyncio.to_thread(
+                self._record_telegram_image_upload, app_session_id
+            )
+        except FileUploadLimitExceeded as exc:
+            log_image_upload_rejected("telegram", "upload_quota", 429)
+            await self._send(token, chat_id, str(exc))
             return
         content_blocks = {
             "data": base64.b64encode(content).decode("ascii"),
@@ -330,6 +349,11 @@ class TelegramService:
             token, chat_id, caption or "Проанализируй прикрепленное изображение.",
             content_blocks=content_blocks,
         )
+
+    @staticmethod
+    def _record_telegram_image_upload(app_session_id: str) -> None:
+        with SessionLocal() as db:
+            record_image_upload(db, UUID(app_session_id), source="telegram")
 
     async def _answer_user_message(
         self,
@@ -358,6 +382,28 @@ class TelegramService:
             await self._send(token, chat_id, UNAVAILABLE)
             return
         app_session_id, hermes_session_id = session_ids
+        degraded = hermes_manager.is_overloaded or not hermes_manager.model_available
+        if content_blocks is not None and degraded:
+            await self._send(
+                token,
+                chat_id,
+                "Система перегружена или модель недоступна. Отправка изображений временно отключена.",
+            )
+            return
+        if content_blocks is None:
+            with SessionLocal() as db:
+                cache_answer = await find_answer(db, text)
+                if cache_answer is not None:
+                    store_cached_exchange(db, UUID(app_session_id), text, cache_answer)
+                    await self._send(token, chat_id, cache_answer)
+                    return
+        if degraded:
+            await self._send(
+                token,
+                chat_id,
+                "Система перегружена или модель недоступна. Сейчас отвечаю только на вопросы из кэша.",
+            )
+            return
         prompt_text = with_image_instruction(text) if content_blocks is not None else text
         logger.info("Telegram hermes prompt start: session=%s", app_session_id)
         t1 = datetime.now(UTC)

@@ -18,6 +18,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
+from math import ceil
 from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -65,9 +66,9 @@ class HermesSessionLoadError(HermesUnavailableError):
 #: Without it, the model may try to locate tooling for opening the image
 #: instead of analyzing the inline pixels it already received.
 IMAGE_INLINE_INSTRUCTION = (
-    "Рљ СЃРѕРѕР±С‰РµРЅРёСЋ РїСЂРёРєСЂРµРїР»РµРЅРѕ РёР·РѕР±СЂР°Р¶РµРЅРёРµ; РѕРЅРѕ РїРµСЂРµРґР°РЅРѕ С‚РµР±Рµ inline вЂ” РїРёРєСЃРµР»Рё РґРѕСЃС‚СѓРїРЅС‹. "
-    "РџСЂРѕР°РЅР°Р»РёР·РёСЂСѓР№ РёР·РѕР±СЂР°Р¶РµРЅРёРµ РЅРµРїРѕСЃСЂРµРґСЃС‚РІРµРЅРЅРѕ, РЅРµ РІС‹Р·С‹РІР°СЏ РёРЅСЃС‚СЂСѓРјРµРЅС‚С‹ Рё РЅРµ С‡РёС‚Р°СЏ С„Р°Р№Р»С‹. "
-    "РћС‚РІРµС‚СЊ РїРѕ РµРіРѕ СЃРѕРґРµСЂР¶РёРјРѕРјСѓ.\n\n"
+    "К сообщению прикреплено изображение; оно передано тебе inline — пиксели доступны. "
+    "Проанализируй изображение непосредственно, не вызывая инструменты и не читая файлы. "
+    "Ответь по его содержимому.\n\n"
 )
 
 
@@ -142,6 +143,19 @@ class HermesClientManager:
         self._processes: dict[str, HermesProcess] = {}
         self._locks: dict[str, SessionLock] = {}
         self._starting = 0
+        self._model_unavailable_until = 0.0
+
+    @property
+    def is_overloaded(self) -> bool:
+        """Whether the Hermes process pool has reached 80% occupancy."""
+        capacity = get_settings().hermes_max_processes
+        occupied = len(self._processes) + self._starting
+        return occupied >= max(1, ceil(capacity * 0.8))
+
+    @property
+    def model_available(self) -> bool:
+        """Allow a probe after the short cooldown following an ACP failure."""
+        return monotonic() >= self._model_unavailable_until
 
     @asynccontextmanager
     async def _session(self, session_id: str, reject_if_busy: bool = False):
@@ -434,6 +448,7 @@ class HermesClientManager:
                 await self._close_unlocked(session_id)
                 raise
             except Exception as exc:
+                self._model_unavailable_until = monotonic() + 30
                 await self._close_unlocked(session_id)
                 detail = (
                     "Hermes ACP prompt timed out"
@@ -455,6 +470,9 @@ class HermesClientManager:
             if answer.startswith(("API call failed", "Error:", "HTTP 5", "Invalid API response")):
                 logger.warning("model_stop reason=hermes_error")
                 answer = UNAVAILABLE
+                self._model_unavailable_until = monotonic() + 30
+            else:
+                self._model_unavailable_until = 0.0
             if answer:
                 entry.history.append({"role": "user", "content": text})
                 entry.history.append({"role": "assistant", "content": answer})

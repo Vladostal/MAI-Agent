@@ -4,7 +4,10 @@ Mocked: the Telegram Bot API network and the Hermes ACP layer
 (``hermes_manager``). The DB is the real test database.
 """
 import base64
+from io import BytesIO
 from types import SimpleNamespace
+
+from PIL import Image
 
 import pytest
 from app.hermes_client import hermes_manager, IMAGE_INLINE_INSTRUCTION
@@ -65,7 +68,8 @@ def _mock_hermes(monkeypatch, hermes_session_id="hermes-tg-1"):
         state["started"].append(session_id)
         return f"{hermes_session_id}-{len(state['started'])}"
 
-    async def fake_reset(session_id):
+    async def fake_reset(session_id, *, reject_if_busy):
+        assert reject_if_busy
         state["resets"].append(session_id)
         return f"{hermes_session_id}-reset{len(state['resets'])}"
 
@@ -76,7 +80,7 @@ def _mock_hermes(monkeypatch, hermes_session_id="hermes-tg-1"):
         return "отвечу", hermes_session_id
 
     monkeypatch.setattr(hermes_manager, "start_session", fake_start)
-    monkeypatch.setattr(hermes_manager, "reset_session", fake_reset)
+    monkeypatch.setattr(hermes_manager, "close_session", fake_reset)
     monkeypatch.setattr(hermes_manager, "prompt", fake_prompt)
     return state
 
@@ -143,7 +147,10 @@ def test_text_message_auto_creates_session_and_replies(client, monkeypatch):
 
 def test_photo_goes_to_hermes_with_image_blocks(client, monkeypatch):
     state = _mock_hermes(monkeypatch)
-    fake = FakeBotAPI(file_content=b"\x89PNG\r\n\x1a\nfake-png")
+    image_buffer = BytesIO()
+    Image.new("RGB", (1, 1), "red").save(image_buffer, format="PNG")
+    png_bytes = image_buffer.getvalue()
+    fake = FakeBotAPI(file_content=png_bytes)
     _install_fake_bot(monkeypatch, fake)
     import asyncio
 
@@ -159,7 +166,19 @@ def test_photo_goes_to_hermes_with_image_blocks(client, monkeypatch):
     assert text.startswith(IMAGE_INLINE_INSTRUCTION)
     assert content_blocks is not None
     assert content_blocks["mime_type"] == "image/png"
-    assert base64.b64decode(content_blocks["data"]) == b"\x89PNG\r\n\x1a\nfake-png"
+    assert base64.b64decode(content_blocks["data"]) == png_bytes
+
+
+def test_photo_with_mismatched_extension_uses_detected_format(client, monkeypatch):
+    state = _mock_hermes(monkeypatch)
+    image_buffer = BytesIO()
+    Image.new("RGB", (1, 1), "blue").save(image_buffer, format="PNG")
+    fake = FakeBotAPI(file_content=image_buffer.getvalue(), file_path="photos/misleading.jpg")
+    _install_fake_bot(monkeypatch, fake)
+    import asyncio
+
+    asyncio.run(tg_module.telegram_service._handle_update("token", _update(1, 42, None, photos=True)))
+    assert state["prompts"][0][3]["mime_type"] == "image/png"
 
 
 def test_two_chats_get_separate_sessions(client, monkeypatch):
@@ -193,7 +212,7 @@ def test_new_command_rebinds_hermes_session(client, monkeypatch):
     assert new_hermes_id != old_hermes_id
     assert len(_telegram_sessions(300)) == 1
     assert "Новый чат начат" in fake.sent[-1]
-    # /new goes through reset_session (fresh Hermes session), not start_session.
+    assert new_hermes_id is None
     assert state["resets"] == [str(_telegram_sessions(300)[0].id)]
 
 
@@ -207,9 +226,11 @@ def test_new_command_routes_next_message_to_new_session(client, monkeypatch):
     first_hermes_id = _telegram_sessions(310)[0].hermes_session_id
     asyncio.run(tg_module.telegram_service._handle_update("token", _update(2, 310, "/new")))
     second_hermes_id = _telegram_sessions(310)[0].hermes_session_id
-    assert second_hermes_id != first_hermes_id
+    assert second_hermes_id is None
     asyncio.run(tg_module.telegram_service._handle_update("token", _update(3, 310, "world")))
 
+    second_hermes_id = _telegram_sessions(310)[0].hermes_session_id
+    assert second_hermes_id and second_hermes_id != first_hermes_id
     # The message after /new is prompted into the NEW Hermes session; the old
     # session receives nothing after the reset.
     assert [prompt[1] for prompt in state["prompts"]] == [first_hermes_id, second_hermes_id]
@@ -225,9 +246,11 @@ def test_new_command_binding_persists_in_db(client, monkeypatch):
     asyncio.run(tg_module.telegram_service._handle_update("token", _update(1, 320, "hello")))
     asyncio.run(tg_module.telegram_service._handle_update("token", _update(2, 320, "/new")))
 
+    assert _telegram_sessions(320)[0].hermes_session_id is None
+    asyncio.run(tg_module.telegram_service._handle_update("token", _update(3, 320, "next")))
     # Read back through a fresh session: this is what the backend sees after
     # a restart (the binding lives in agent_sessions, not in process memory).
-    assert _telegram_sessions(320)[0].hermes_session_id == "hermes-tg-1-reset1"
+    assert _telegram_sessions(320)[0].hermes_session_id == "hermes-tg-1-2"
     assert state["prompts"][0][1] == "hermes-tg-1-1"
     assert len(_telegram_sessions(320)) == 1
 
@@ -244,7 +267,9 @@ def test_new_command_twice_creates_another_session(client, monkeypatch):
     second = _telegram_sessions(330)[0].hermes_session_id
     asyncio.run(tg_module.telegram_service._handle_update("token", _update(3, 330, "/new")))
     third = _telegram_sessions(330)[0].hermes_session_id
-    assert len({first, second, third}) == 3
+    assert first and second is None and third is None
+    assert len(state["started"]) == 1
+    assert len(state["resets"]) == 2
     assert len(_telegram_sessions(330)) == 1
 
 
@@ -254,13 +279,12 @@ def test_new_command_without_prior_session(client, monkeypatch):
     _install_fake_bot(monkeypatch, fake)
     import asyncio
 
-    # /new as the very first message: the session row is created and bound
-    # to a fresh Hermes session.
+    # An empty chat needs no Hermes process.
     asyncio.run(tg_module.telegram_service._handle_update("token", _update(1, 340, "/new")))
 
     sessions = _telegram_sessions(340)
     assert len(sessions) == 1
-    assert sessions[0].hermes_session_id == "hermes-tg-1-reset1"
+    assert sessions[0].hermes_session_id is None
     assert "Новый чат начат" in fake.sent[-1]
     assert state["started"] == []
 
@@ -327,6 +351,8 @@ def test_new_command_end_to_end_with_real_manager(client, monkeypatch):
         asyncio.run(service._handle_update("token", _update(2, 500, "/new")))
         second_hermes_id = _telegram_sessions(500)[0].hermes_session_id
         asyncio.run(service._handle_update("token", _update(3, 500, "world")))
+        assert second_hermes_id is None
+        second_hermes_id = _telegram_sessions(500)[0].hermes_session_id
         # Capture the live state before the cleanup closes everything.
         first_closed, second_closed = connections[0].closed, connections[1].closed
         first_prompts, second_prompts = list(connections[0].prompts), list(connections[1].prompts)

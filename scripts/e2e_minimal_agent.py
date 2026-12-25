@@ -104,12 +104,12 @@ def main() -> int:
     status, _ = request("GET", "/health")
     check("backend /health", status == 200, str(status))
 
-    # 1. Session creation (web, no auth): stable UUID + Hermes session id.
+    # 1. Session creation (web, no auth): stable UUID before starting Hermes.
     session = create_session()
     sid = session.get("id", "")
     hermes_a = session.get("hermes_session_id") or ""
-    check("session created (no auth), UUID + Hermes id",
-          bool(re.fullmatch(r"[0-9a-f-]{36}", sid)) and bool(hermes_a), str(session)[:200])
+    check("session created (no auth), UUID, lazy Hermes",
+          bool(re.fullmatch(r"[0-9a-f-]{36}", sid)) and not hermes_a, str(session)[:200])
 
     status, _ = request("GET", f"/chat/sessions/{sid}")
     check("session readable by UUID", status == 200, str(status))
@@ -178,10 +178,14 @@ def main() -> int:
     # 11. Cross-session isolation: a second web session does not see the first.
     session_b = create_session()
     sid_b = session_b.get("id", "")
+    reply = chat(sid_b, "Напиши ровно одну строку: ISO_B_OK")
+    _, session = request("GET", f"/chat/sessions/{sid}")
+    hermes_a = session.get("hermes_session_id")
+    _, session_b = request("GET", f"/chat/sessions/{sid_b}")
     hermes_b = session_b.get("hermes_session_id") or ""
     check("second session: separate Hermes session",
-          bool(hermes_b) and hermes_b != hermes_a, f"a={hermes_a} b={hermes_b}")
-    reply = chat(sid_b, "Напиши ровно одну строку: ISO_B_OK")
+          bool(hermes_a and hermes_b) and hermes_b != hermes_a, f"a={hermes_a} b={hermes_b}")
+
     check("second session: agent reply", "ISO_B_OK" in reply.get("content", ""), str(reply)[:200])
     _, messages_a = history(sid)
     contents_a = " ".join(m.get("content", "") for m in messages_a)
