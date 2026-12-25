@@ -1,0 +1,45 @@
+﻿<!doctype html><html lang="ru"><meta charset="utf-8"><title>МАИ · Сравнение сборок</title>
+<style>
+body{background:#101d30;color:white;font:20px/1.5 system-ui;max-width:940px;margin:7vh auto;padding:20px}
+small,p{color:#bdd1e3}h1{line-height:1.15}button{background:#94ead3;border:none;font:inherit;padding:12px 22px;border-radius:8px;cursor:pointer}
+.row{display:grid;grid-template-columns:repeat(20,1fr);gap:5px;margin:12px 0}
+i{height:44px;background:#41526a;border-radius:4px}
+</style><small>МАИ · Команда 07 / Поиск результатов ЕГЭ</small>
+<h1>Сколько запросов получит ФИС во время сбоя?</h1>
+<p>Один успешный поиск → 20 последовательных запросов при отказе → два успешных поиска после паузы. Показ записанных результатов. База имитируется, время ускорено.</p>
+<div id="rows"></div><p>🟧 Обращение к отказавшей ФИС　 🟩 Остановлено защитой</p>
+<h3 id="status" aria-live="polite"></h3><button id="go">Показать исходную сборку</button>
+<script>
+const data=RESULTS;
+const rows=document.querySelector('#rows'),go=document.querySelector('#go'),statusLine=document.querySelector('#status');
+let stage=0;
+function reset(){
+ rows.replaceChildren();
+ for(const name of ['Исходная · master · 622b924','Команда 07 · develop · c9ce4c5']){
+  const label=document.createElement('strong'),bar=document.createElement('div');
+  label.textContent=name;bar.className='row';rows.append(label,bar);
+  for(let i=0;i<20;i++)bar.append(document.createElement('i'));
+ }
+ statusLine.textContent='Каждая ячейка — один запрос в серии из 20.';
+ go.textContent='Показать исходную сборку';stage=0;
+}
+go.onclick=()=>{
+ if(stage===2)return reset();
+ go.disabled=true;
+ const bar=rows.querySelectorAll('.row')[stage];
+ let index=0,count=0;
+ const timer=setInterval(()=>{
+  const hit=data[stage][index];
+  count+=hit;
+  bar.children[index++].style.background=hit?'#ff9966':'#74deba';
+  statusLine.textContent='Отправлено '+index+' · Дошли до ФИС '+count+' · Отсечены '+(index-count);
+  if(index===20){
+   clearInterval(timer);
+   stage++;
+   statusLine.textContent+=stage===1?' · После восстановления оба поиска прошли.':' · На 75% меньше обращений к отказавшей ФИС. Оба поиска после восстановления прошли.';
+   go.textContent=stage===1?'Повторить тест на develop':'Сначала';go.disabled=false;
+  }
+ },180);
+};
+reset();
+</script></html>
